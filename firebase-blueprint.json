@@ -1,0 +1,291 @@
+{
+  "entities": {
+    "College": {
+      "title": "College",
+      "description": "University college in the academic reference hierarchy",
+      "type": "object",
+      "properties": {
+        "nameAr": { "type": "string", "description": "Arabic college name" },
+        "nameEn": { "type": "string", "description": "Optional English college name" },
+        "active": { "type": "boolean", "description": "Whether the college is active" },
+        "sortOrder": { "type": "integer", "description": "Display sort order" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["nameAr", "active", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "Department": {
+      "title": "Department",
+      "description": "Academic department belonging to a college",
+      "type": "object",
+      "properties": {
+        "collegeId": { "type": "string", "description": "Parent college ID" },
+        "nameAr": { "type": "string", "description": "Arabic department name" },
+        "nameEn": { "type": "string", "description": "Optional English department name" },
+        "code": { "type": "string", "description": "Short department code" },
+        "active": { "type": "boolean", "description": "Whether the department is active" },
+        "sortOrder": { "type": "integer", "description": "Display sort order" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["collegeId", "nameAr", "code", "active", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "Major": {
+      "title": "Major",
+      "description": "Academic specialization/major under a department",
+      "type": "object",
+      "properties": {
+        "collegeId": { "type": "string", "description": "Parent college ID" },
+        "departmentId": { "type": "string", "description": "Parent department ID" },
+        "nameAr": { "type": "string", "description": "Arabic major name" },
+        "nameEn": { "type": "string", "description": "Optional English major name" },
+        "active": { "type": "boolean", "description": "Whether the major is active" },
+        "sortOrder": { "type": "integer", "description": "Display sort order" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["collegeId", "departmentId", "nameAr", "active", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user academic enrollment, role, and verification state",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID" },
+        "displayName": { "type": "string", "description": "User full name" },
+        "studentNumber": { "type": "string", "description": "University student ID number" },
+        "role": { "type": "string", "enum": ["STUDENT", "DEPARTMENT_HEAD", "SYSTEM_ADMIN"] },
+        "verificationStatus": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED", "SUSPENDED"] },
+        "collegeId": { "type": "string", "description": "Selected college ID" },
+        "departmentId": { "type": "string", "description": "Selected department ID" },
+        "majorId": { "type": "string", "description": "Selected major ID" },
+        "academicYear": { "type": "string", "enum": ["ALL", "YEAR_1", "YEAR_2", "YEAR_3", "YEAR_4", "YEAR_5"] },
+        "assignedDepartmentIds": { "type": "array", "description": "Departments managed by a department head" },
+        "notificationsEnabled": { "type": "boolean", "description": "In-app and device alert preference" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["uid", "displayName", "role", "verificationStatus", "collegeId", "departmentId", "majorId", "academicYear", "assignedDepartmentIds", "notificationsEnabled", "createdAt", "updatedAt"]
+    },
+    "PrivateContact": {
+      "title": "PrivateContact",
+      "description": "Owner-isolated PII contact details",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "description": "Private user email" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["email", "updatedAt"]
+    },
+    "ReadNotificationMarker": {
+      "title": "ReadNotificationMarker",
+      "description": "Per-user marker for read notifications",
+      "type": "object",
+      "properties": {
+        "readAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["readAt"]
+    },
+    "AcademicPost": {
+      "title": "AcademicPost",
+      "description": "Department announcement, schedule, regulation, document, or task",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "description": "Post title" },
+        "content": { "type": "string", "description": "Post details" },
+        "category": { "type": "string", "enum": ["ANNOUNCEMENT", "SCHEDULE", "REGULATION", "DOCUMENT", "TASK"] },
+        "status": { "type": "string", "enum": ["DRAFT", "PUBLISHED", "ARCHIVED", "WITHDRAWN"] },
+        "collegeId": { "type": "string", "description": "Target college ID" },
+        "departmentId": { "type": "string", "description": "Target department ID" },
+        "majorId": { "type": "string", "description": "Target major ID or empty for all" },
+        "academicYear": { "type": "string", "enum": ["ALL", "YEAR_1", "YEAR_2", "YEAR_3", "YEAR_4", "YEAR_5"] },
+        "audienceKey": { "type": "string", "description": "Normalized audience routing key" },
+        "dueAtMillis": { "type": "integer", "description": "Optional task due timestamp in epoch millis" },
+        "courseName": { "type": "string", "description": "Optional course name for tasks" },
+        "taskInstructions": { "type": "string", "description": "Optional task instructions" },
+        "attachments": { "type": "array", "description": "Validated attachment metadata list" },
+        "notifyAudience": { "type": "boolean", "description": "Whether publishing emits a targeted notification" },
+        "createdByUid": { "type": "string", "description": "Creator UID" },
+        "createdByName": { "type": "string", "description": "Creator display name" },
+        "updatedByUid": { "type": "string", "description": "Last editor UID" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "publishedAt": { "type": "string", "format": "date-time", "description": "Optional publish server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["title", "content", "category", "status", "collegeId", "departmentId", "majorId", "academicYear", "audienceKey", "attachments", "notifyAudience", "createdByUid", "createdByName", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "TargetedNotification": {
+      "title": "TargetedNotification",
+      "description": "Audience-scoped academic notification linked to a post",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "description": "Linked AcademicPost ID" },
+        "title": { "type": "string", "description": "Notification title" },
+        "body": { "type": "string", "description": "Short notification summary" },
+        "category": { "type": "string", "enum": ["ANNOUNCEMENT", "SCHEDULE", "REGULATION", "DOCUMENT", "TASK"] },
+        "departmentId": { "type": "string", "description": "Target department ID" },
+        "audienceKey": { "type": "string", "description": "Normalized audience routing key" },
+        "createdByUid": { "type": "string", "description": "Creator UID" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["postId", "title", "body", "category", "departmentId", "audienceKey", "createdByUid", "createdAt"]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Immutable administrative audit log entry",
+      "type": "object",
+      "properties": {
+        "action": { "type": "string", "description": "Action identifier" },
+        "actorUid": { "type": "string", "description": "Actor UID" },
+        "actorName": { "type": "string", "description": "Actor name" },
+        "departmentId": { "type": "string", "description": "Department scope or SYSTEM" },
+        "targetType": { "type": "string", "description": "Target entity type" },
+        "targetId": { "type": "string", "description": "Target document ID" },
+        "summary": { "type": "string", "description": "Human-readable Arabic summary" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["action", "actorUid", "actorName", "departmentId", "targetType", "targetId", "summary", "createdAt"]
+    },
+    "CourseScheduleEntry": {
+      "title": "CourseScheduleEntry",
+      "description": "Weekly academic course session in a department schedule",
+      "type": "object",
+      "properties": {
+        "collegeId": { "type": "string", "description": "College ID" },
+        "departmentId": { "type": "string", "description": "Department ID" },
+        "majorId": { "type": "string", "description": "Program/Major ID or empty for shared courses" },
+        "academicYear": { "type": "string", "enum": ["ALL", "YEAR_1", "YEAR_2", "YEAR_3", "YEAR_4", "YEAR_5"] },
+        "dayOfWeek": { "type": "string", "enum": ["SATURDAY", "SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY"] },
+        "startTime": { "type": "string", "description": "Start time (e.g. 08:30)" },
+        "endTime": { "type": "string", "description": "End time (e.g. 10:00)" },
+        "courseCode": { "type": "string", "description": "Course code" },
+        "courseName": { "type": "string", "description": "Course title" },
+        "instructorName": { "type": "string", "description": "Instructor name" },
+        "room": { "type": "string", "description": "Classroom or lab name" },
+        "sessionType": { "type": "string", "enum": ["LECTURE", "LAB", "TUTORIAL"] },
+        "notes": { "type": "string", "description": "Optional schedule notes" },
+        "active": { "type": "boolean", "description": "Whether session is active" },
+        "createdByUid": { "type": "string", "description": "Creator UID" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["collegeId", "departmentId", "majorId", "academicYear", "dayOfWeek", "startTime", "endTime", "courseCode", "courseName", "instructorName", "room", "sessionType", "notes", "active", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "RegulationDocument": {
+      "title": "RegulationDocument",
+      "description": "University or department regulation PDF metadata and official summary clauses",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "description": "Regulation PDF title" },
+        "description": { "type": "string", "description": "Short summary" },
+        "documentCode": { "type": "string", "description": "Official document code" },
+        "scope": { "type": "string", "enum": ["UNIVERSITY", "DEPARTMENT"] },
+        "collegeId": { "type": "string", "description": "College ID" },
+        "departmentId": { "type": "string", "description": "Department ID or empty for UNIVERSITY scope" },
+        "academicLevel": { "type": "string", "enum": ["ALL", "YEAR_1", "YEAR_2", "YEAR_3", "YEAR_4", "YEAR_5"] },
+        "versionLabel": { "type": "string", "description": "Regulation edition/year" },
+        "fileName": { "type": "string", "description": "PDF file name" },
+        "fileSizeBytes": { "type": "integer", "description": "PDF size in bytes" },
+        "pdfUrl": { "type": "string", "description": "Optional remote HTTPS URL or empty for official generated PDF" },
+        "articleHighlights": { "type": "string", "description": "Official regulation articles/clauses" },
+        "active": { "type": "boolean", "description": "Whether regulation is active" },
+        "createdByUid": { "type": "string", "description": "Creator UID" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["title", "description", "documentCode", "scope", "collegeId", "departmentId", "academicLevel", "versionLabel", "fileName", "fileSizeBytes", "pdfUrl", "articleHighlights", "active", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "CompletedTaskMarker": {
+      "title": "CompletedTaskMarker",
+      "description": "Per-user marker recording student completion of an academic task",
+      "type": "object",
+      "properties": {
+        "taskId": { "type": "string", "description": "Completed AcademicTask document ID" },
+        "completedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["taskId", "completedAt"]
+    },
+    "AcademicTask": {
+      "title": "AcademicTask",
+      "description": "Academic deadline and task assignment published to a department audience",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "description": "Task assignment title" },
+        "description": { "type": "string", "description": "Task instructions and requirements" },
+        "courseCode": { "type": "string", "description": "Course code" },
+        "courseName": { "type": "string", "description": "Course name" },
+        "taskType": { "type": "string", "enum": ["ASSIGNMENT", "PROJECT", "QUIZ", "EXAM", "LAB", "PRESENTATION"] },
+        "priority": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW"] },
+        "collegeId": { "type": "string", "description": "College ID" },
+        "departmentId": { "type": "string", "description": "Department ID" },
+        "majorId": { "type": "string", "description": "Major ID or empty for all" },
+        "academicYear": { "type": "string", "enum": ["ALL", "YEAR_1", "YEAR_2", "YEAR_3", "YEAR_4", "YEAR_5"] },
+        "audienceKey": { "type": "string", "description": "Normalized audience routing key" },
+        "dueAtMillis": { "type": "integer", "description": "Deadline timestamp in epoch milliseconds" },
+        "points": { "type": "integer", "description": "Task grade weight or points" },
+        "instructorName": { "type": "string", "description": "Course instructor name" },
+        "submissionMethod": { "type": "string", "description": "Expected submission channel or location" },
+        "active": { "type": "boolean", "description": "Whether the task is active" },
+        "createdByUid": { "type": "string", "description": "Creator UID" },
+        "createdByName": { "type": "string", "description": "Creator display name" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["title", "description", "courseCode", "courseName", "taskType", "priority", "collegeId", "departmentId", "majorId", "academicYear", "audienceKey", "dueAtMillis", "points", "instructorName", "submissionMethod", "active", "createdByUid", "createdByName", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/colleges/{collegeId}": {
+      "schema": { "$ref": "#/entities/College" },
+      "description": "Reference colleges list"
+    },
+    "/departments/{departmentId}": {
+      "schema": { "$ref": "#/entities/Department" },
+      "description": "Reference departments list"
+    },
+    "/majors/{majorId}": {
+      "schema": { "$ref": "#/entities/Major" },
+      "description": "Reference majors list"
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User academic profiles and roles"
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/PrivateContact" },
+      "description": "Owner-only private contact info"
+    },
+    "/users/{userId}/read_notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/ReadNotificationMarker" },
+      "description": "Per-user notification read markers"
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/AcademicPost" },
+      "description": "Department posts, schedules, regulations, documents, and tasks"
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/TargetedNotification" },
+      "description": "Targeted audience notifications"
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Immutable administrative audit logs"
+    },
+    "/course_schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/CourseScheduleEntry" },
+      "description": "Weekly department course schedule entries"
+    },
+    "/regulations/{regulationId}": {
+      "schema": { "$ref": "#/entities/RegulationDocument" },
+      "description": "University and department regulation PDFs categorized by academic level"
+    },
+    "/users/{userId}/completed_tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/CompletedTaskMarker" },
+      "description": "Per-user task completion state"
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/AcademicTask" },
+      "description": "Academic deadlines and task assignments"
+    }
+  }
+}

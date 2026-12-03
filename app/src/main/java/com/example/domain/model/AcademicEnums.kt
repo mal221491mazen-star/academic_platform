@@ -1,0 +1,64 @@
+package com.example.domain.model
+
+enum class UserRole(val arabicLabel: String) {
+    STUDENT("طالب"),
+    DEPARTMENT_HEAD("رئيس قسم"),
+    SYSTEM_ADMIN("مشرف نظام");
+
+    companion object {
+        fun fromRaw(raw: String?): UserRole =
+            entries.firstOrNull { it.name == raw } ?: STUDENT
+    }
+}
+
+enum class VerificationStatus(val arabicLabel: String) {
+    PENDING("قيد المراجعة"),
+    APPROVED("معتمد"),
+    REJECTED("مرفوض"),
+    SUSPENDED("موقوف");
+
+    companion object {
+        fun fromRaw(raw: String?): VerificationStatus =
+            entries.firstOrNull { it.name == raw } ?: PENDING
+    }
+}
+
+enum class PostCategory(val arabicLabel: String) {
+    ANNOUNCEMENT("إعلان"),
+    SCHEDULE("جدول"),
+    REGULATION("لائحة"),
+    DOCUMENT("مستند"),
+    TASK("مهمة");
+
+    companion object {
+        fun fromRaw(raw: String?): PostCategory =
+            entries.firstOrNull { it.name == raw } ?: ANNOUNCEMENT
+    }
+}
+
+enum class PostStatus(val arabicLabel: String) {
+    DRAFT("مسودة"),
+    PUBLISHED("منشور"),
+    ARCHIVED("مؤرشف"),
+    WITHDRAWN("مسحوب");
+
+    companion object {
+        fun fromRaw(raw: String?): PostStatus =
+            entries.firstOrNull { it.name == raw } ?: DRAFT
+    }
+}
+
+enum class AcademicYear(val arabicLabel: String) {
+    ALL("جميع السنوات"),
+    YEAR_1("السنة الأولى"),
+    YEAR_2("السنة الثانية"),
+    YEAR_3("السنة الثالثة"),
+    YEAR_4("السنة الرابعة"),
+    YEAR_5("السنة الخامسة");
+
+    companion object {
+        val selectableStudentYears: List<AcademicYear> = listOf(YEAR_1, YEAR_2, YEAR_3, YEAR_4, YEAR_5)
+        fun fromRaw(raw: String?): AcademicYear =
+            entries.firstOrNull { it.name == raw } ?: ALL
+    }
+}

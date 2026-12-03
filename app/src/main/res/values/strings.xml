@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">منصة القسم</string>
+    <string name="platform_subtitle">منصة الخدمات الأكاديمية للقسم</string>
+    <string name="sign_in_google">تسجيل الدخول بحساب Google</string>
+    <string name="sign_out">تسجيل الخروج</string>
+    <string name="notification_channel_name">تنبيهات القسم الأكاديمية</string>
+    <string name="notification_channel_desc">إشعارات الإعلانات والجداول والمهام الجديدة الموجهة لمجموعتك الأكاديمية</string>
+    <string name="task_reminder_channel_name">تذكيرات مواعيد المهام</string>
+    <string name="task_reminder_channel_desc">إشعارات محلية قبل 24 ساعة من موعد تسليم المهام الأكاديمية</string>
+</resources>

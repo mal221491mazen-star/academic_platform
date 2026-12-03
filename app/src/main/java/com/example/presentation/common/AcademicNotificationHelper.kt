@@ -1,0 +1,257 @@
+package com.example.presentation.common
+
+import android.Manifest
+import android.app.AlarmManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import com.example.MainActivity
+import com.example.R
+import com.example.domain.model.AcademicTask
+import com.example.domain.model.TargetedNotification
+
+object AcademicNotificationHelper {
+    const val CHANNEL_ID = "academic_department_alerts"
+    const val TASK_DEADLINE_CHANNEL_ID = "academic_task_deadlines"
+
+    const val EXTRA_POST_ID = "extra_post_id"
+    const val EXTRA_OPEN_TAB = "extra_open_tab"
+    const val TAB_TASKS = "TASKS"
+
+    const val EXTRA_TASK_ID = "extra_task_id"
+    const val EXTRA_TASK_TITLE = "extra_task_title"
+    const val EXTRA_COURSE_NAME = "extra_course_name"
+    const val EXTRA_TASK_DUE_AT_MILLIS = "extra_task_due_at_millis"
+
+    private const val TASK_REMINDER_PREFS = "academic_task_24h_reminders"
+    private const val PREF_TASK_REMINDERS_ENABLED = "task_24h_reminders_enabled"
+    const val HOURS_24_MS = 24L * 3600L * 1000L
+
+    fun ensureChannel(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+            val alertsChannel = NotificationChannel(
+                CHANNEL_ID,
+                context.getString(R.string.notification_channel_name),
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = context.getString(R.string.notification_channel_desc)
+            }
+            manager.createNotificationChannel(alertsChannel)
+
+            val tasksChannel = NotificationChannel(
+                TASK_DEADLINE_CHANNEL_ID,
+                context.getString(R.string.task_reminder_channel_name),
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = context.getString(R.string.task_reminder_channel_desc)
+            }
+            manager.createNotificationChannel(tasksChannel)
+        }
+    }
+
+    fun hasNotificationPermission(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    fun isTaskRemindersEnabled(context: Context): Boolean {
+        return context.getSharedPreferences(TASK_REMINDER_PREFS, Context.MODE_PRIVATE)
+            .getBoolean(PREF_TASK_REMINDERS_ENABLED, true)
+    }
+
+    fun setTaskRemindersEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(TASK_REMINDER_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(PREF_TASK_REMINDERS_ENABLED, enabled)
+            .apply()
+    }
+
+    fun showLocalAlertIfPermitted(context: Context, notification: TargetedNotification) {
+        if (!hasNotificationPermission(context)) return
+
+        ensureChannel(context)
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_POST_ID, notification.postId)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            notification.id.hashCode(),
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher_round)
+            .setContentTitle(notification.category.arabicLabel)
+            .setContentText(notification.title)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notification.id.hashCode(), builder.build())
+        }
+    }
+
+    fun showTask24HourNotification(
+        context: Context,
+        taskId: String,
+        title: String,
+        courseName: String,
+        dueAtMillis: Long
+    ) {
+        if (!hasNotificationPermission(context)) return
+
+        ensureChannel(context)
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_TAB, TAB_TASKS)
+        }
+        val contentIntent = PendingIntent.getActivity(
+            context,
+            ("open_task_$taskId").hashCode(),
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val dueLabel = ArabicDateTimeFormatter.formatRelativeDue(dueAtMillis)
+        val body = buildString {
+            append(title)
+            if (courseName.isNotBlank()) {
+                append(" • ")
+                append(courseName)
+            }
+            append(" (")
+            append(dueLabel)
+            append(")")
+        }
+
+        val builder = NotificationCompat.Builder(context, TASK_DEADLINE_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher_round)
+            .setContentTitle("تذكير بموعد تسليم خلال 24 ساعة")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(contentIntent)
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(("task_24h_$taskId").hashCode(), builder.build())
+        }
+    }
+
+    /**
+     * Synchronizes local 24-hour deadline reminders for the user's tasks collection:
+     * - If a task deadline is > 24h away, schedules a local alarm at (dueAtMillis - 24h).
+     * - If a task deadline is already within the next 24h, fires a local notification once.
+     * - If a task is completed, inactive, overdue, or reminders are disabled, cancels any alarm.
+     * Returns the count of tasks currently tracked for 24-hour reminders.
+     */
+    fun sync24HourTaskReminders(
+        context: Context,
+        tasks: List<AcademicTask>,
+        enabled: Boolean
+    ): Int {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        val prefs = context.getSharedPreferences(TASK_REMINDER_PREFS, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        var trackedCount = 0
+
+        tasks.forEach { task ->
+            val alarmPendingIntent = buildTaskReminderPendingIntent(context, task)
+            val shouldTrack = enabled && task.active && !task.completed && task.dueAtMillis > now
+
+            if (!shouldTrack) {
+                alarmManager?.cancel(alarmPendingIntent)
+                return@forEach
+            }
+
+            val triggerAtMillis = task.dueAtMillis - HOURS_24_MS
+            if (triggerAtMillis > now) {
+                // Future reminder: 24 hours before dueAtMillis
+                alarmManager?.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAtMillis,
+                    alarmPendingIntent
+                )
+                trackedCount++
+            } else {
+                // Already within the 24-hour window before deadline
+                alarmManager?.cancel(alarmPendingIntent)
+                trackedCount++
+                val dedupeKey = "task_24h_reminded_${task.id}_${task.dueAtMillis}"
+                if (hasNotificationPermission(context) && !prefs.getBoolean(dedupeKey, false)) {
+                    showTask24HourNotification(
+                        context = context,
+                        taskId = task.id,
+                        title = task.title,
+                        courseName = task.courseName,
+                        dueAtMillis = task.dueAtMillis
+                    )
+                    prefs.edit().putBoolean(dedupeKey, true).apply()
+                }
+            }
+        }
+
+        return trackedCount
+    }
+
+    /**
+     * Immediately triggers local notifications for incomplete tasks due within 24 hours,
+     * useful when the student manually requests an instant deadline reminder check.
+     */
+    fun triggerImmediate24hDeadlineCheck(
+        context: Context,
+        tasks: List<AcademicTask>
+    ): Int {
+        if (!hasNotificationPermission(context)) return 0
+        val now = System.currentTimeMillis()
+        val within24h = tasks.filter { task ->
+            task.active && !task.completed && task.dueAtMillis in (now + 1L)..(now + HOURS_24_MS)
+        }
+        within24h.forEach { task ->
+            showTask24HourNotification(
+                context = context,
+                taskId = task.id,
+                title = task.title,
+                courseName = task.courseName,
+                dueAtMillis = task.dueAtMillis
+            )
+        }
+        return within24h.size
+    }
+
+    private fun buildTaskReminderPendingIntent(
+        context: Context,
+        task: AcademicTask
+    ): PendingIntent {
+        val intent = Intent(context, TaskReminderReceiver::class.java).apply {
+            putExtra(EXTRA_TASK_ID, task.id)
+            putExtra(EXTRA_TASK_TITLE, task.title)
+            putExtra(EXTRA_COURSE_NAME, task.courseName)
+            putExtra(EXTRA_TASK_DUE_AT_MILLIS, task.dueAtMillis)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            ("alarm_24h_${task.id}").hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+}
