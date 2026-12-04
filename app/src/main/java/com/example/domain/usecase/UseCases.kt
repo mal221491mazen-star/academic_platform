@@ -52,7 +52,6 @@ class SubmitEnrollmentUseCase(
         if (trimmedStudentNo.length < 3 || trimmedStudentNo.length > 30) {
             return Result.failure(IllegalArgumentException("يرجى إدخال الرقم الجامعي بشكل صحيح."))
         }
-        val isBootstrapped = session.email.equals(BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)
         return userProfileRepository.upsertOwnEnrollment(
             session = session,
             displayName = trimmedName,
@@ -60,8 +59,7 @@ class SubmitEnrollmentUseCase(
             collegeId = collegeId,
             departmentId = departmentId,
             majorId = majorId,
-            academicYear = academicYear,
-            isBootstrappedAdmin = isBootstrapped
+            academicYear = academicYear
         )
     }
 
@@ -265,6 +263,9 @@ class AssignDepartmentRoleUseCase(
     ): Result<Unit> {
         if (!actor.isSystemAdmin) {
             return Result.failure(IllegalAccessException("تغيير الأدوار الإدارية متاح لمشرف النظام فقط."))
+        }
+        if (newRole == UserRole.SYSTEM_ADMIN) {
+            return Result.failure(IllegalAccessException("منح صلاحية مشرف النظام يتم عبر العملية الخادمية الموثوقة فقط (Admin SDK / Custom Claims)."))
         }
         if (newRole == UserRole.DEPARTMENT_HEAD && assignedDepartmentIds.isEmpty()) {
             return Result.failure(IllegalArgumentException("يرجى تحديد قسم واحد على الأقل لرئيس القسم."))

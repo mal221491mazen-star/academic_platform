@@ -1,0 +1,266 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // Global default deny for all storage paths
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPdfFileName(fileName) {
+      return fileName is string &&
+             fileName.size() >= 5 &&
+             fileName.size() <= 180 &&
+             fileName.matches('^[a-zA-Z0-9._\\-]+\\.[pP][dD][fF]$');
+    }
+
+    function isValidAttachmentFileName(fileName) {
+      return fileName is string &&
+             fileName.size() >= 3 &&
+             fileName.size() <= 180 &&
+             fileName.matches('^[a-zA-Z0-9._\\-]+$');
+    }
+
+    function firestoreDoc(path) {
+      return firestore.get(/databases/ai-studio-android-d8c37d98-7d49-42e6-9607-3386cb1858fd/documents/$(path));
+    }
+
+    function firestoreExists(path) {
+      return firestore.exists(/databases/ai-studio-android-d8c37d98-7d49-42e6-9607-3386cb1858fd/documents/$(path));
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() &&
+             'email_verified' in request.auth.token &&
+             request.auth.token.email_verified == true &&
+             'email' in request.auth.token &&
+             request.auth.token.email == 'maz719alhajouri@gmail.com';
+    }
+
+    function hasAdminClaim() {
+      return isSignedIn() && (
+        ('admin' in request.auth.token && request.auth.token.admin == true) ||
+        ('role' in request.auth.token && request.auth.token.role == 'SYSTEM_ADMIN')
+      );
+    }
+
+    function isAdminRecord() {
+      return isSignedIn() && firestoreExists('admins/' + request.auth.uid);
+    }
+
+    function isSystemAdmin() {
+      return isAdminRecord() || hasAdminClaim() || isBootstrappedAdmin();
+    }
+
+    function hasStaffRoleDoc() {
+      return isSignedIn() && firestoreExists('staff_roles/' + request.auth.uid);
+    }
+
+    function staffRoleData() {
+      return firestoreDoc('staff_roles/' + request.auth.uid).data;
+    }
+
+    function hasDeptHeadClaim(deptId) {
+      return isSignedIn() &&
+             'role' in request.auth.token &&
+             request.auth.token.role == 'DEPARTMENT_HEAD' &&
+             'assignedDepartmentIds' in request.auth.token &&
+             request.auth.token.assignedDepartmentIds is list &&
+             (deptId in request.auth.token.assignedDepartmentIds);
+    }
+
+    function isDeptHeadForDept(deptId) {
+      return isSignedIn() &&
+             isValidId(deptId) && (
+               hasDeptHeadClaim(deptId) ||
+               (hasStaffRoleDoc() &&
+                staffRoleData().active == true &&
+                staffRoleData().role == 'DEPARTMENT_HEAD' &&
+                (deptId in staffRoleData().assignedDepartmentIds))
+             );
+    }
+
+    function isApprovedStaff() {
+      return isSystemAdmin() ||
+             (isSignedIn() && (
+               ('role' in request.auth.token && request.auth.token.role == 'DEPARTMENT_HEAD') ||
+               (hasStaffRoleDoc() &&
+                staffRoleData().active == true &&
+                staffRoleData().role == 'DEPARTMENT_HEAD')
+             ));
+    }
+
+    function hasUserDoc() {
+      return isSignedIn() && firestoreExists('users/' + request.auth.uid);
+    }
+
+    function currentUserData() {
+      return firestoreDoc('users/' + request.auth.uid).data;
+    }
+
+    function isApprovedMember() {
+      return isSignedIn() &&
+             hasUserDoc() &&
+             currentUserData().verificationStatus == 'APPROVED' &&
+             isValidId(currentUserData().departmentId);
+    }
+
+    function studentAudienceKeys() {
+      return [
+        'dept:' + currentUserData().departmentId,
+        'dept:' + currentUserData().departmentId + '|major:' + currentUserData().majorId,
+        'dept:' + currentUserData().departmentId + '|year:' + currentUserData().academicYear,
+        'dept:' + currentUserData().departmentId + '|major:' + currentUserData().majorId + '|year:' + currentUserData().academicYear
+      ];
+    }
+
+    function isValidPdfUpload() {
+      return request.resource != null &&
+             request.resource.size > 0 &&
+             request.resource.size <= 20 * 1024 * 1024 &&
+             request.resource.contentType == 'application/pdf';
+    }
+
+    function isValidAttachmentUpload() {
+      return request.resource != null &&
+             request.resource.size > 0 &&
+             request.resource.size <= 10 * 1024 * 1024 &&
+             (request.resource.contentType in [
+                'application/pdf',
+                'image/png',
+                'image/jpeg',
+                'image/webp',
+                'application/msword',
+                'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                'application/vnd.ms-excel',
+                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                'text/plain'
+              ] || request.resource.contentType.matches('image/.*'));
+    }
+
+    // University-wide Regulation PDFs: readable by approved members/staff, writable ONLY by System Admin.
+    match /regulations/university/{regulationId}/{fileName} {
+      allow get, list: if isSignedIn() &&
+                          isValidId(regulationId) &&
+                          isValidPdfFileName(fileName) && (
+                            isSystemAdmin() ||
+                            isApprovedStaff() ||
+                            (isApprovedMember() &&
+                             firestoreExists('regulations/' + regulationId) &&
+                             firestoreDoc('regulations/' + regulationId).data.scope == 'UNIVERSITY' &&
+                             firestoreDoc('regulations/' + regulationId).data.departmentId == '' &&
+                             firestoreDoc('regulations/' + regulationId).data.active == true)
+                          );
+
+      allow create, update: if isSystemAdmin() &&
+                               isValidId(regulationId) &&
+                               isValidPdfFileName(fileName) &&
+                               isValidPdfUpload() &&
+                               (!firestoreExists('regulations/' + regulationId) ||
+                                (firestoreDoc('regulations/' + regulationId).data.scope == 'UNIVERSITY' &&
+                                 firestoreDoc('regulations/' + regulationId).data.departmentId == ''));
+
+      allow delete: if isSystemAdmin() && isValidId(regulationId);
+    }
+
+    // Department-scoped Regulation PDFs: readable ONLY by approved members of that department or assigned staff.
+    match /regulations/departments/{departmentId}/{regulationId}/{fileName} {
+      allow get, list: if isSignedIn() &&
+                          isValidId(departmentId) &&
+                          isValidId(regulationId) &&
+                          isValidPdfFileName(fileName) && (
+                            isSystemAdmin() ||
+                            isDeptHeadForDept(departmentId) ||
+                            (isApprovedMember() &&
+                             currentUserData().departmentId == departmentId &&
+                             firestoreExists('regulations/' + regulationId) &&
+                             firestoreDoc('regulations/' + regulationId).data.scope == 'DEPARTMENT' &&
+                             firestoreDoc('regulations/' + regulationId).data.departmentId == departmentId &&
+                             firestoreDoc('regulations/' + regulationId).data.active == true)
+                          );
+
+      allow create, update: if isSignedIn() &&
+                               isValidId(departmentId) &&
+                               isValidId(regulationId) &&
+                               isValidPdfFileName(fileName) &&
+                               isValidPdfUpload() &&
+                               (isSystemAdmin() || isDeptHeadForDept(departmentId)) &&
+                               (!firestoreExists('regulations/' + regulationId) ||
+                                (firestoreDoc('regulations/' + regulationId).data.scope == 'DEPARTMENT' &&
+                                 firestoreDoc('regulations/' + regulationId).data.departmentId == departmentId));
+
+      allow delete: if isSignedIn() &&
+                       isValidId(departmentId) &&
+                       isValidId(regulationId) &&
+                       (isSystemAdmin() || isDeptHeadForDept(departmentId));
+    }
+
+    // Post attachment PDFs/documents: mirrors Firestore /posts/{postId} audienceKey and PUBLISHED status checks.
+    match /posts/{departmentId}/{postId}/{fileName} {
+      allow get, list: if isSignedIn() &&
+                          isValidId(departmentId) &&
+                          isValidId(postId) &&
+                          isValidAttachmentFileName(fileName) && (
+                            isSystemAdmin() ||
+                            isDeptHeadForDept(departmentId) ||
+                            (isApprovedMember() &&
+                             firestoreExists('posts/' + postId) &&
+                             firestoreDoc('posts/' + postId).data.departmentId == departmentId &&
+                             firestoreDoc('posts/' + postId).data.status == 'PUBLISHED' &&
+                             firestoreDoc('posts/' + postId).data.audienceKey in studentAudienceKeys())
+                          );
+
+      allow create, update: if isSignedIn() &&
+                               isValidId(departmentId) &&
+                               isValidId(postId) &&
+                               isValidAttachmentFileName(fileName) &&
+                               isValidAttachmentUpload() &&
+                               (isSystemAdmin() || isDeptHeadForDept(departmentId)) &&
+                               (!firestoreExists('posts/' + postId) ||
+                                firestoreDoc('posts/' + postId).data.departmentId == departmentId);
+
+      allow delete: if isSignedIn() &&
+                       isValidId(departmentId) &&
+                       isValidId(postId) &&
+                       (isSystemAdmin() || isDeptHeadForDept(departmentId));
+    }
+
+    // Task attachment PDFs/documents: mirrors Firestore /tasks/{taskId} audienceKey and active status checks.
+    match /tasks/{departmentId}/{taskId}/{fileName} {
+      allow get, list: if isSignedIn() &&
+                          isValidId(departmentId) &&
+                          isValidId(taskId) &&
+                          isValidAttachmentFileName(fileName) && (
+                            isSystemAdmin() ||
+                            isDeptHeadForDept(departmentId) ||
+                            (isApprovedMember() &&
+                             firestoreExists('tasks/' + taskId) &&
+                             firestoreDoc('tasks/' + taskId).data.departmentId == departmentId &&
+                             firestoreDoc('tasks/' + taskId).data.active == true &&
+                             firestoreDoc('tasks/' + taskId).data.audienceKey in studentAudienceKeys())
+                          );
+
+      allow create, update: if isSignedIn() &&
+                               isValidId(departmentId) &&
+                               isValidId(taskId) &&
+                               isValidAttachmentFileName(fileName) &&
+                               isValidAttachmentUpload() &&
+                               (isSystemAdmin() || isDeptHeadForDept(departmentId)) &&
+                               (!firestoreExists('tasks/' + taskId) ||
+                                firestoreDoc('tasks/' + taskId).data.departmentId == departmentId);
+
+      allow delete: if isSignedIn() &&
+                       isValidId(departmentId) &&
+                       isValidId(taskId) &&
+                       (isSystemAdmin() || isDeptHeadForDept(departmentId));
+    }
+  }
+}

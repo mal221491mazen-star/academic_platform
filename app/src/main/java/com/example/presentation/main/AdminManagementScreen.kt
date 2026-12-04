@@ -568,7 +568,11 @@ private fun RoleAssignmentDialog(
     onDismiss: () -> Unit,
     onConfirm: (UserRole, VerificationStatus, List<String>) -> Unit
 ) {
-    var selectedRole by remember { mutableStateOf(targetUser.role) }
+    var selectedRole by remember {
+        mutableStateOf(
+            if (targetUser.role == UserRole.SYSTEM_ADMIN) UserRole.DEPARTMENT_HEAD else targetUser.role
+        )
+    }
     val selectedDepts = remember {
         mutableStateListOf<String>().apply { addAll(targetUser.assignedDepartmentIds) }
     }
@@ -578,7 +582,7 @@ private fun RoleAssignmentDialog(
         title = { Text("تحديد صلاحية ${targetUser.displayName}") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                UserRole.entries.forEach { role ->
+                listOf(UserRole.STUDENT, UserRole.DEPARTMENT_HEAD).forEach { role ->
                     FilterChip(
                         selected = selectedRole == role,
                         onClick = { selectedRole = role },
@@ -586,6 +590,11 @@ private fun RoleAssignmentDialog(
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
+                Text(
+                    text = "ملاحظة: ترقية مشرف النظام تتم عبر الخادم الموثوق فقط (Admin SDK).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 if (selectedRole == UserRole.DEPARTMENT_HEAD) {
                     Text("الأقسام المسندة:", style = MaterialTheme.typography.labelLarge)
                     departments.forEach { dept ->

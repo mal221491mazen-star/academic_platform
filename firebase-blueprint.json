@@ -205,6 +205,30 @@
       },
       "required": ["taskId", "completedAt"]
     },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Server-only administrator marker (client reads and writes forbidden)",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID" },
+        "grantedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["uid", "grantedAt"]
+    },
+    "StaffRole": {
+      "title": "StaffRole",
+      "description": "Trusted staff role assignment separate from user profile documents",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Assigned user UID" },
+        "role": { "type": "string", "enum": ["DEPARTMENT_HEAD"] },
+        "assignedDepartmentIds": { "type": "array", "description": "Departments assigned to this head" },
+        "active": { "type": "boolean", "description": "Whether role assignment is active" },
+        "assignedByUid": { "type": "string", "description": "Assigning System Admin UID" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["uid", "role", "assignedDepartmentIds", "active", "assignedByUid", "updatedAt"]
+    },
     "AcademicTask": {
       "title": "AcademicTask",
       "description": "Academic deadline and task assignment published to a department audience",
@@ -235,6 +259,14 @@
     }
   },
   "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Server-only system administrator allowlist"
+    },
+    "/staff_roles/{userId}": {
+      "schema": { "$ref": "#/entities/StaffRole" },
+      "description": "Trusted department head role assignments"
+    },
     "/colleges/{collegeId}": {
       "schema": { "$ref": "#/entities/College" },
       "description": "Reference colleges list"
@@ -249,7 +281,7 @@
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "User academic profiles and roles"
+      "description": "User academic profiles and enrollment metadata"
     },
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/PrivateContact" },

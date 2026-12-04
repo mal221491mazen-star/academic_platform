@@ -21,10 +21,18 @@ import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+
+private data class TrustedStaffRoleSnapshot(
+    val role: UserRole? = null,
+    val active: Boolean = false,
+    val assignedDepartmentIds: List<String> = emptyList()
+)
 
 class FirestoreUserProfileRepository(
     private val db: FirebaseFirestore,
@@ -35,29 +43,115 @@ class FirestoreUserProfileRepository(
         auth.currentUser?.uid
             ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
 
+    private suspend fun fetchTrustedClaims(uid: String): Map<String, Any> {
+        val currentUser = auth.currentUser ?: return emptyMap()
+        if (currentUser.uid != uid) return emptyMap()
+        return try {
+            currentUser.getIdToken(false).await().claims
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun observeTrustedStaffRole(uid: String): Flow<TrustedStaffRoleSnapshot?> {
+        if (auth.currentUser?.uid != uid) return flowOf(null)
+        return db.collection("staff_roles").document(uid)
+            .snapshots()
+            .map { snap ->
+                if (!snap.exists()) return@map null
+                val active = snap.getBoolean("active") == true
+                val roleRaw = snap.getString("role")
+                val depts = (snap.get("assignedDepartmentIds") as? List<*>)
+                    ?.filterIsInstance<String>()
+                    ?.filter { it.isNotBlank() }
+                    .orEmpty()
+                TrustedStaffRoleSnapshot(
+                    role = UserRole.fromRaw(roleRaw),
+                    active = active,
+                    assignedDepartmentIds = depts
+                )
+            }
+            .catch { error ->
+                val unwrapped = unwrapFirestoreError(error)
+                if (unwrapped is CancellationException) throw unwrapped
+                emit(null)
+            }
+    }
+
     override fun observeUserProfile(uid: String): Flow<UserProfile?> = flow {
         if (uid.isBlank()) {
             emit(null)
             return@flow
         }
         val path = "users/$uid"
+        val userDocFlow = db.collection("users").document(uid)
+            .snapshots()
+            .map { snapshot ->
+                if (!snapshot.exists()) null
+                else snapshot.toObject(
+                    UserProfileDto::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )?.toDomain()
+            }
+            .catch { error ->
+                val unwrapped = unwrapFirestoreError(error)
+                if (auth.currentUser?.uid == uid) {
+                    handleFirestoreError(unwrapped, OperationType.GET, path)
+                }
+                throw unwrapped
+            }
+
+        val claimsFlow = flow { emit(fetchTrustedClaims(uid)) }
+        val staffRoleFlow = observeTrustedStaffRole(uid)
+
         emitAll(
-            db.collection("users").document(uid)
-                .snapshots()
-                .map { snapshot ->
-                    if (!snapshot.exists()) null
-                    else snapshot.toObject(
-                        UserProfileDto::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )?.toDomain()
+            combine(userDocFlow, staffRoleFlow, claimsFlow) { baseProfile, staffRole, claims ->
+                if (baseProfile == null) return@combine null
+                val currentUser = auth.currentUser
+                val isCurrentSession = currentUser?.uid == uid
+                val hasAdminClaim = isCurrentSession && (
+                    claims["admin"] == true ||
+                        claims["role"] == UserRole.SYSTEM_ADMIN.name
+                    )
+                val isVerifiedBootstrapIdentity = isCurrentSession &&
+                    currentUser?.isEmailVerified == true &&
+                    currentUser.email.equals(SubmitEnrollmentUseCase.BOOTSTRAPPED_ADMIN_EMAIL, ignoreCase = true)
+
+                val claimAssignedDepts = (claims["assignedDepartmentIds"] as? List<*>)
+                    ?.filterIsInstance<String>()
+                    ?.filter { it.isNotBlank() }
+                    .orEmpty()
+                val hasDeptHeadClaim = isCurrentSession &&
+                    claims["role"] == UserRole.DEPARTMENT_HEAD.name &&
+                    claimAssignedDepts.isNotEmpty()
+
+                when {
+                    hasAdminClaim || isVerifiedBootstrapIdentity -> baseProfile.copy(
+                        role = UserRole.SYSTEM_ADMIN,
+                        verificationStatus = VerificationStatus.APPROVED
+                    )
+                    hasDeptHeadClaim -> baseProfile.copy(
+                        role = UserRole.DEPARTMENT_HEAD,
+                        verificationStatus = VerificationStatus.APPROVED,
+                        assignedDepartmentIds = claimAssignedDepts
+                    )
+                    staffRole != null &&
+                        staffRole.active &&
+                        staffRole.role == UserRole.DEPARTMENT_HEAD &&
+                        staffRole.assignedDepartmentIds.isNotEmpty() -> baseProfile.copy(
+                        role = UserRole.DEPARTMENT_HEAD,
+                        verificationStatus = VerificationStatus.APPROVED,
+                        assignedDepartmentIds = staffRole.assignedDepartmentIds
+                    )
+                    // Never trust a client-controlled profile field on /users/{uid} to grant admin or staff roles.
+                    else -> baseProfile.copy(
+                        role = UserRole.STUDENT,
+                        assignedDepartmentIds = emptyList()
+                    )
                 }
-                .catch { error ->
-                    val unwrapped = unwrapFirestoreError(error)
-                    if (auth.currentUser?.uid == uid) {
-                        handleFirestoreError(unwrapped, OperationType.GET, path)
-                    }
-                    throw unwrapped
-                }
+            }
         )
     }
 
@@ -119,8 +213,7 @@ class FirestoreUserProfileRepository(
         collegeId: String,
         departmentId: String,
         majorId: String,
-        academicYear: AcademicYear,
-        isBootstrappedAdmin: Boolean
+        academicYear: AcademicYear
     ): Result<Unit> {
         val docPath = "users/${session.uid}"
         return try {
@@ -130,21 +223,19 @@ class FirestoreUserProfileRepository(
             val existingSnap = userRef.get().await()
 
             if (!existingSnap.exists()) {
-                val initialRole = if (isBootstrappedAdmin) UserRole.SYSTEM_ADMIN.name else UserRole.STUDENT.name
-                val initialStatus = if (isBootstrappedAdmin) VerificationStatus.APPROVED.name else VerificationStatus.PENDING.name
-                val initialAssigned = if (isBootstrappedAdmin) listOf(departmentId) else emptyList()
+                // Client registration ALWAYS starts as STUDENT + PENDING with empty department assignments.
                 userRef.set(
                     mapOf(
                         "uid" to uid,
                         "displayName" to displayName,
                         "studentNumber" to studentNumber,
-                        "role" to initialRole,
-                        "verificationStatus" to initialStatus,
+                        "role" to UserRole.STUDENT.name,
+                        "verificationStatus" to VerificationStatus.PENDING.name,
                         "collegeId" to collegeId,
                         "departmentId" to departmentId,
                         "majorId" to majorId,
                         "academicYear" to academicYear.name,
-                        "assignedDepartmentIds" to initialAssigned,
+                        "assignedDepartmentIds" to emptyList<String>(),
                         "notificationsEnabled" to true,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -158,7 +249,7 @@ class FirestoreUserProfileRepository(
                         current.majorId != majorId ||
                         current.academicYear != academicYear
                     )
-                val targetStatus = if (affiliationChanged && !isBootstrappedAdmin) {
+                val targetStatus = if (affiliationChanged) {
                     VerificationStatus.PENDING.name
                 } else {
                     current?.verificationStatus?.name ?: VerificationStatus.PENDING.name
@@ -206,29 +297,32 @@ class FirestoreUserProfileRepository(
             val userRef = db.collection("users").document(uid)
             val snap = userRef.get().await()
             if (!snap.exists()) {
+                // Profile creation strictly uses non-privileged defaults; admin authority is resolved from verified token / server records.
                 userRef.set(
                     mapOf(
                         "uid" to uid,
                         "displayName" to session.displayName.ifBlank { "مشرف النظام" },
                         "studentNumber" to "",
-                        "role" to UserRole.SYSTEM_ADMIN.name,
-                        "verificationStatus" to VerificationStatus.APPROVED.name,
+                        "role" to UserRole.STUDENT.name,
+                        "verificationStatus" to VerificationStatus.PENDING.name,
                         "collegeId" to "col_eng",
                         "departmentId" to "dept_cs",
                         "majorId" to "major_ai",
                         "academicYear" to AcademicYear.ALL.name,
-                        "assignedDepartmentIds" to listOf("dept_cs", "dept_is", "dept_ce", "dept_ba"),
+                        "assignedDepartmentIds" to emptyList<String>(),
                         "notificationsEnabled" to true,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
-                userRef.collection("private").document("contact").set(
-                    mapOf(
-                        "email" to session.email,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                if (session.email.isNotBlank()) {
+                    userRef.collection("private").document("contact").set(
+                        mapOf(
+                            "email" to session.email,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -270,16 +364,39 @@ class FirestoreUserProfileRepository(
     ): Result<Unit> {
         val docPath = "users/$targetUid"
         return try {
-            requireUserId()
+            val currentUid = requireUserId()
             require(targetUid.isNotBlank())
-            db.collection("users").document(targetUid).update(
+            require(role != UserRole.SYSTEM_ADMIN) {
+                "SYSTEM_ADMIN promotion requires trusted server provisioning."
+            }
+            val cleanDeptIds = if (role == UserRole.STUDENT) emptyList() else assignedDepartmentIds.distinct()
+            val batch = db.batch()
+            val staffRoleRef = db.collection("staff_roles").document(targetUid)
+            if (role == UserRole.DEPARTMENT_HEAD) {
+                batch.set(
+                    staffRoleRef,
+                    mapOf(
+                        "uid" to targetUid,
+                        "role" to UserRole.DEPARTMENT_HEAD.name,
+                        "assignedDepartmentIds" to cleanDeptIds,
+                        "active" to true,
+                        "assignedByUid" to currentUid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            } else {
+                batch.delete(staffRoleRef)
+            }
+            batch.update(
+                db.collection("users").document(targetUid),
                 mapOf(
                     "role" to role.name,
                     "verificationStatus" to verificationStatus.name,
-                    "assignedDepartmentIds" to assignedDepartmentIds,
+                    "assignedDepartmentIds" to cleanDeptIds,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
+            )
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

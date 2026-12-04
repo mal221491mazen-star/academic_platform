@@ -354,7 +354,7 @@ fun MainPortalHost(
                                     Text(
                                         text = when (currentTab) {
                                             PortalTab.FEED -> "إعلانات القسم"
-                                            PortalTab.SCHEDULE -> "الجدول الدراسي"
+                                            PortalTab.SCHEDULE -> "جدول المحاضرات"
                                             PortalTab.TASKS -> "المهام والواجبات"
                                             PortalTab.REGULATIONS -> "اللوائح الأكاديمية"
                                             PortalTab.NOTIFICATIONS -> "التنبيهات"

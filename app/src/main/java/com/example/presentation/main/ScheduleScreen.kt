@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,10 +40,13 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.School
+import androidx.compose.material.icons.rounded.TableRows
+import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -54,7 +58,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -72,8 +75,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.AcademicPost
@@ -87,12 +92,23 @@ import com.example.domain.model.SessionType
 import com.example.domain.model.UserProfile
 import com.example.domain.model.WeekdayArabic
 import com.example.presentation.common.EmptyAcademicState
+import com.example.presentation.common.FlutterPillSearchBar
 import com.example.presentation.common.UiState
 import com.example.presentation.common.colors
 import com.example.presentation.onboarding.AcademicDropdownField
+import kotlin.math.roundToInt
 
 private const val PROGRAM_FILTER_ALL = "__ALL_PROGRAMS__"
 private const val PROGRAM_FILTER_SHARED = "__SHARED_ONLY__"
+
+private enum class ScheduleViewMode(
+    val arabicLabel: String,
+    val icon: ImageVector
+) {
+    TABLE("جدول منظم", Icons.Rounded.TableRows),
+    MATRIX("شبكة الأسبوع", Icons.Rounded.GridView),
+    CARDS("بطاقات", Icons.Rounded.ViewAgenda)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -155,7 +171,9 @@ fun ScheduleScreen(
         )
     }
     var selectedDay by remember { mutableStateOf<WeekdayArabic?>(null) }
-    var showFiltersPanel by remember { mutableStateOf(true) }
+    var searchQuery by remember { mutableStateOf("") }
+    var viewMode by remember { mutableStateOf(ScheduleViewMode.TABLE) }
+    var showFiltersPanel by remember { mutableStateOf(false) }
 
     var detailEntry by remember { mutableStateOf<CourseScheduleEntry?>(null) }
     var editingEntry by remember { mutableStateOf<CourseScheduleEntry?>(null) }
@@ -173,8 +191,10 @@ fun ScheduleScreen(
         myScheduleOnly,
         selectedYear,
         selectedProgramFilter,
+        searchQuery,
         profile
     ) {
+        val q = searchQuery.trim()
         allSchedulesForDept.filter { entry ->
             val yearMatches = if (myScheduleOnly && !profile.isStaff) {
                 entry.academicYear == AcademicYear.ALL || entry.academicYear == profile.academicYear
@@ -191,7 +211,15 @@ fun ScheduleScreen(
                     else -> entry.majorId == selectedProgramFilter || entry.majorId.isBlank()
                 }
             }
-            yearMatches && programMatches
+
+            val queryMatches = q.isEmpty() ||
+                entry.courseName.contains(q, ignoreCase = true) ||
+                entry.courseCode.contains(q, ignoreCase = true) ||
+                entry.instructorName.contains(q, ignoreCase = true) ||
+                entry.room.contains(q, ignoreCase = true) ||
+                entry.dayOfWeek.arabicLabel.contains(q, ignoreCase = true)
+
+            yearMatches && programMatches && queryMatches
         }
     }
 
@@ -277,6 +305,17 @@ fun ScheduleScreen(
                     }
                 }
 
+                // Course / Instructor / Room search bar
+                item {
+                    FlutterPillSearchBar(
+                        query = searchQuery,
+                        onQueryChange = { searchQuery = it },
+                        placeholderText = "ابحث باسم المادة، الرمز، القاعة، أو المحاضر...",
+                        resultCountLabel = if (searchQuery.isNotBlank()) "${displayedEntries.size}" else null,
+                        testTag = "schedule_search_input"
+                    )
+                }
+
                 // Interactive Year & Program filter card
                 item {
                     ScheduleFilterCard(
@@ -285,7 +324,8 @@ fun ScheduleScreen(
                         selectedYear = selectedYear,
                         selectedProgramFilter = selectedProgramFilter,
                         deptMajors = deptMajors,
-                        hasCustomFilters = selectedYear != AcademicYear.ALL ||
+                        hasCustomFilters = searchQuery.isNotBlank() ||
+                            selectedYear != AcademicYear.ALL ||
                             selectedProgramFilter != PROGRAM_FILTER_ALL ||
                             selectedDay != null,
                         onSelectYear = { year ->
@@ -298,10 +338,19 @@ fun ScheduleScreen(
                         },
                         onResetFilters = {
                             myScheduleOnly = false
+                            searchQuery = ""
                             selectedYear = AcademicYear.ALL
                             selectedProgramFilter = PROGRAM_FILTER_ALL
                             selectedDay = null
                         }
+                    )
+                }
+
+                // View mode switcher (Organized Table / Weekly Matrix / Cards)
+                item {
+                    ScheduleViewModeSwitcher(
+                        selectedMode = viewMode,
+                        onSelectMode = { viewMode = it }
                     )
                 }
 
@@ -353,31 +402,33 @@ fun ScheduleScreen(
                         item {
                             EmptyAcademicState(
                                 icon = Icons.Rounded.CalendarMonth,
-                                title = "تعذر تحميل الجدول الأسبوعي",
+                                title = "تعذر تحميل جدول المحاضرات",
                                 subtitle = schedulesState.message
                             )
                         }
                     }
                     is UiState.Success -> {
-                        if (groupedByDay.isEmpty()) {
+                        if (displayedEntries.isEmpty()) {
                             item {
                                 EmptyAcademicState(
                                     icon = Icons.Rounded.Schedule,
-                                    title = "لا توجد حصص مطابقة للتصفية",
+                                    title = "لا توجد محاضرات مطابقة للتصفية",
                                     subtitle = if (allSchedulesForDept.isEmpty()) {
-                                        "لم تتم إضافة محاضرات أو معامل في الجدول الأسبوعي لهذا القسم بعد."
+                                        "لم تتم إضافة محاضرات أو معامل في جدول المحاضرات لهذا القسم بعد."
                                     } else {
-                                        "جرّب تغيير السنة الدراسية أو البرنامج أو اختيار يوم آخر لعرض الحصص."
+                                        "جرّب تغيير البحث أو السنة الدراسية أو اختيار يوم آخر لعرض المواد."
                                     },
                                     actionContent = {
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            if (selectedYear != AcademicYear.ALL ||
+                                            if (searchQuery.isNotBlank() ||
+                                                selectedYear != AcademicYear.ALL ||
                                                 selectedProgramFilter != PROGRAM_FILTER_ALL ||
                                                 selectedDay != null
                                             ) {
                                                 OutlinedButton(
                                                     onClick = {
                                                         myScheduleOnly = false
+                                                        searchQuery = ""
                                                         selectedYear = AcademicYear.ALL
                                                         selectedProgramFilter = PROGRAM_FILTER_ALL
                                                         selectedDay = null
@@ -412,20 +463,44 @@ fun ScheduleScreen(
                                 )
                             }
                         } else {
-                            groupedByDay.forEach { (day, entries) ->
-                                item(key = "header_${day.name}") {
-                                    DayGroupHeader(
-                                        day = day,
-                                        count = entries.size,
-                                        isToday = day == todayWeekday
-                                    )
+                            when (viewMode) {
+                                ScheduleViewMode.TABLE -> {
+                                    item(key = "schedule_organized_table") {
+                                        ScheduleOrganizedTableCard(
+                                            entries = displayedEntries,
+                                            majors = majors,
+                                            todayWeekday = todayWeekday,
+                                            onClickEntry = { detailEntry = it }
+                                        )
+                                    }
                                 }
-                                items(entries, key = { it.id }) { entry ->
-                                    ScheduleCourseCard(
-                                        entry = entry,
-                                        majors = majors,
-                                        onClick = { detailEntry = entry }
-                                    )
+                                ScheduleViewMode.MATRIX -> {
+                                    item(key = "schedule_weekly_matrix") {
+                                        ScheduleWeeklyMatrixCard(
+                                            entries = displayedEntries,
+                                            selectedDay = selectedDay,
+                                            todayWeekday = todayWeekday,
+                                            onClickEntry = { detailEntry = it }
+                                        )
+                                    }
+                                }
+                                ScheduleViewMode.CARDS -> {
+                                    groupedByDay.forEach { (day, entries) ->
+                                        item(key = "header_${day.name}") {
+                                            DayGroupHeader(
+                                                day = day,
+                                                count = entries.size,
+                                                isToday = day == todayWeekday
+                                            )
+                                        }
+                                        items(entries, key = { it.id }) { entry ->
+                                            ScheduleCourseCard(
+                                                entry = entry,
+                                                majors = majors,
+                                                onClick = { detailEntry = entry }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -675,7 +750,7 @@ private fun ScheduleSummaryHeaderCard(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "الجدول الأسبوعي للمقررات",
+                            text = "جدول المحاضرات",
                             style = MaterialTheme.typography.titleLarge,
                             color = Color.White,
                             fontWeight = FontWeight.Bold
@@ -977,6 +1052,598 @@ private fun DayGroupHeader(
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+    }
+}
+
+@Composable
+private fun ScheduleViewModeSwitcher(
+    selectedMode: ScheduleViewMode,
+    onSelectMode: (ScheduleViewMode) -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(16.dp),
+        shadowElevation = 1.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("schedule_view_mode_switcher")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            ScheduleViewMode.entries.forEach { mode ->
+                val isSelected = selectedMode == mode
+                Surface(
+                    onClick = { onSelectMode(mode) },
+                    color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("schedule_mode_${mode.name.lowercase()}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(vertical = 9.dp, horizontal = 6.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = mode.icon,
+                            contentDescription = null,
+                            tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = mode.arabicLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScheduleOrganizedTableCard(
+    entries: List<CourseScheduleEntry>,
+    majors: List<Major>,
+    todayWeekday: WeekdayArabic,
+    onClickEntry: (CourseScheduleEntry) -> Unit
+) {
+    val totalMinutes = remember(entries) {
+        entries.sumOf { parseDurationMinutes(it.startTime, it.endTime).coerceAtLeast(0) }
+    }
+    val totalHoursLabel = remember(totalMinutes) {
+        formatTotalHoursLabel(totalMinutes)
+    }
+    val horizontalScrollState = rememberScrollState()
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("schedule_organized_table_card")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Card top bar with summary metrics
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "جدول المحاضرات المنظّم",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "اسحب الجدول أفقيًا أو اضغط على أي مادة لعرض التفاصيل",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Text(
+                        text = totalHoursLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(horizontalScrollState)
+            ) {
+                // Table header row
+                Row(
+                    modifier = Modifier
+                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f))
+                        .padding(vertical = 10.dp, horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    TableHeaderCell("اليوم", Modifier.width(96.dp))
+                    TableHeaderCell("الساعات", Modifier.width(136.dp))
+                    TableHeaderCell("المادة والرمز", Modifier.width(190.dp))
+                    TableHeaderCell("النوع والقاعة", Modifier.width(132.dp))
+                    TableHeaderCell("المحاضر", Modifier.width(130.dp))
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
+
+                // Table rows
+                entries.forEachIndexed { index, entry ->
+                    val (typeBg, typeFg) = entry.sessionType.colors()
+                    val majorLabel = majors.firstOrNull { it.id == entry.majorId }?.nameAr ?: "مقرر عام"
+                    val durationText = formatEntryDuration(entry.startTime, entry.endTime)
+                    val isToday = entry.dayOfWeek == todayWeekday
+                    val rowBg = if (index % 2 == 0) {
+                        MaterialTheme.colorScheme.surface
+                    } else {
+                        MaterialTheme.colorScheme.background.copy(alpha = 0.65f)
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .background(rowBg)
+                            .clickable { onClickEntry(entry) }
+                            .height(IntrinsicSize.Min)
+                            .testTag("schedule_table_row_${entry.id}"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Session-type accent stripe
+                        Box(
+                            modifier = Modifier
+                                .width(4.dp)
+                                .fillMaxHeight()
+                                .background(typeFg)
+                        )
+
+                        Row(
+                            modifier = Modifier.padding(vertical = 11.dp, horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            // Day column
+                            Column(
+                                modifier = Modifier
+                                    .width(96.dp)
+                                    .padding(end = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    text = entry.dayOfWeek.arabicLabel,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                                if (isToday) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.secondaryContainer,
+                                        shape = RoundedCornerShape(50)
+                                    ) {
+                                        Text(
+                                            text = "اليوم",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Hours column
+                            Column(
+                                modifier = Modifier
+                                    .width(136.dp)
+                                    .padding(end = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    text = "${entry.startTime} - ${entry.endTime}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                if (durationText.isNotBlank()) {
+                                    Text(
+                                        text = durationText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            // Course column
+                            Column(
+                                modifier = Modifier
+                                    .width(190.dp)
+                                    .padding(end = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Text(
+                                            text = entry.courseCode,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = entry.academicYear.arabicLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = entry.courseName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = majorLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            // Session type & Room column
+                            Column(
+                                modifier = Modifier
+                                    .width(132.dp)
+                                    .padding(end = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Surface(color = typeBg, shape = RoundedCornerShape(6.dp)) {
+                                    Text(
+                                        text = entry.sessionType.arabicLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = typeFg,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                                Text(
+                                    text = entry.room,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            // Instructor column
+                            Text(
+                                text = entry.instructorName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.width(130.dp)
+                            )
+                        }
+                    }
+
+                    if (index < entries.lastIndex) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+
+            // Summary footer
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "إجمالي المحاضرات المعروضة: ${entries.size}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = totalHoursLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TableHeaderCell(
+    text: String,
+    modifier: Modifier = Modifier
+) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onPrimaryContainer,
+        modifier = modifier.padding(end = 6.dp)
+    )
+}
+
+@Composable
+private fun ScheduleWeeklyMatrixCard(
+    entries: List<CourseScheduleEntry>,
+    selectedDay: WeekdayArabic?,
+    todayWeekday: WeekdayArabic,
+    onClickEntry: (CourseScheduleEntry) -> Unit
+) {
+    val activeDays = remember(entries, selectedDay) {
+        if (selectedDay != null) listOf(selectedDay)
+        else WeekdayArabic.entries.filter { day -> entries.any { it.dayOfWeek == day } }
+            .ifEmpty { WeekdayArabic.entries }
+    }
+    val timeSlots = remember(entries) {
+        entries.map { it.startTime to it.endTime }
+            .distinct()
+            .sortedWith(compareBy({ it.first }, { it.second }))
+    }
+    val scrollState = rememberScrollState()
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("schedule_weekly_matrix_card")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "شبكة الأيام والساعات",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "${timeSlots.size} فترات زمنية",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(scrollState)
+            ) {
+                // Header row: Time column + Weekday columns
+                Row(
+                    modifier = Modifier
+                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f))
+                        .padding(vertical = 10.dp, horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "الساعة",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.width(108.dp)
+                    )
+                    activeDays.forEach { day ->
+                        Text(
+                            text = if (day == todayWeekday) "${day.arabicLabel} • اليوم" else day.arabicLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = if (day == todayWeekday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onPrimaryContainer,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.width(150.dp)
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+
+                timeSlots.forEachIndexed { idx, (start, end) ->
+                    val durationText = formatEntryDuration(start, end)
+                    Row(
+                        modifier = Modifier
+                            .background(
+                                if (idx % 2 == 0) MaterialTheme.colorScheme.surface
+                                else MaterialTheme.colorScheme.background.copy(alpha = 0.55f)
+                            )
+                            .padding(vertical = 8.dp, horizontal = 10.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .width(108.dp)
+                                .padding(end = 6.dp, top = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "$start - $end",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            if (durationText.isNotBlank()) {
+                                Text(
+                                    text = durationText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        activeDays.forEach { day ->
+                            val cellEntries = entries.filter {
+                                it.dayOfWeek == day && it.startTime == start && it.endTime == end
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .width(150.dp)
+                                    .padding(horizontal = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (cellEntries.isEmpty()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(52.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "—",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                        )
+                                    }
+                                } else {
+                                    cellEntries.forEach { entry ->
+                                        val (typeBg, typeFg) = entry.sessionType.colors()
+                                        Surface(
+                                            onClick = { onClickEntry(entry) },
+                                            color = typeBg.copy(alpha = 0.72f),
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, typeFg.copy(alpha = 0.35f)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Text(
+                                                    text = entry.courseCode,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = typeFg
+                                                )
+                                                Text(
+                                                    text = entry.courseName,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = entry.room,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (idx < timeSlots.lastIndex) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun parseTimeToMinutes(raw: String): Int? {
+    val normalized = raw.trim().map { ch ->
+        when (ch) {
+            in '٠'..'٩' -> ('0' + (ch - '٠'))
+            else -> ch
+        }
+    }.joinToString("")
+    val parts = normalized.split(":")
+    if (parts.size != 2) return null
+    val hour = parts[0].filter { it.isDigit() }.toIntOrNull() ?: return null
+    val minute = parts[1].filter { it.isDigit() }.toIntOrNull() ?: return null
+    return hour * 60 + minute
+}
+
+private fun parseDurationMinutes(start: String, end: String): Int {
+    val s = parseTimeToMinutes(start) ?: return 0
+    val e = parseTimeToMinutes(end) ?: return 0
+    return (e - s).coerceAtLeast(0)
+}
+
+private fun formatEntryDuration(start: String, end: String): String {
+    val mins = parseDurationMinutes(start, end)
+    if (mins <= 0) return ""
+    val hours = mins / 60.0
+    val rounded = (hours * 10).roundToInt() / 10.0
+    return when {
+        rounded == 1.0 -> "ساعة واحدة"
+        rounded == 2.0 -> "ساعتان"
+        rounded % 1.0 == 0.0 -> "${rounded.toInt()} ساعات"
+        else -> "$rounded ساعة"
+    }
+}
+
+private fun formatTotalHoursLabel(totalMinutes: Int): String {
+    if (totalMinutes <= 0) return "0 ساعات"
+    val hours = totalMinutes / 60.0
+    val rounded = (hours * 10).roundToInt() / 10.0
+    return if (rounded % 1.0 == 0.0) {
+        "${rounded.toInt()} ساعة أسبوعيًا"
+    } else {
+        "$rounded ساعة أسبوعيًا"
     }
 }
 

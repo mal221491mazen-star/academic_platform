@@ -52,8 +52,7 @@ interface UserProfileRepository {
         collegeId: String,
         departmentId: String,
         majorId: String,
-        academicYear: AcademicYear,
-        isBootstrappedAdmin: Boolean
+        academicYear: AcademicYear
     ): Result<Unit>
     suspend fun ensureBootstrappedAdminProfile(session: AuthUserSession): Result<Unit>
     suspend fun updateVerificationStatus(
