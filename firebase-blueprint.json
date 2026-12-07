@@ -243,6 +243,7 @@
         "collegeId": { "type": "string", "description": "College ID" },
         "departmentId": { "type": "string", "description": "Department ID" },
         "majorId": { "type": "string", "description": "Major ID or empty for all" },
+        "groupId": { "type": "string", "description": "Study group ID or empty for all" },
         "academicYear": { "type": "string", "enum": ["ALL", "YEAR_1", "YEAR_2", "YEAR_3", "YEAR_4", "YEAR_5"] },
         "audienceKey": { "type": "string", "description": "Normalized audience routing key" },
         "dueAtMillis": { "type": "integer", "description": "Deadline timestamp in epoch milliseconds" },
@@ -256,6 +257,105 @@
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
       },
       "required": ["title", "description", "courseCode", "courseName", "taskType", "priority", "collegeId", "departmentId", "majorId", "academicYear", "audienceKey", "dueAtMillis", "points", "instructorName", "submissionMethod", "active", "createdByUid", "createdByName", "createdAt", "updatedAt"]
+    },
+    "StudyGroup": {
+      "title": "StudyGroup",
+      "description": "Study group/section (e.g. A, B) under a department and optional major",
+      "type": "object",
+      "properties": {
+        "collegeId": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "majorId": { "type": "string" },
+        "nameAr": { "type": "string" },
+        "code": { "type": "string" },
+        "active": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["collegeId", "departmentId", "majorId", "nameAr", "active", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "StudentRosterEntry": {
+      "title": "StudentRosterEntry",
+      "description": "Department-imported student roster row keyed by unique studentNumber",
+      "type": "object",
+      "properties": {
+        "studentNumber": { "type": "string" },
+        "fullName": { "type": "string" },
+        "collegeId": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "majorId": { "type": "string" },
+        "groupId": { "type": "string" },
+        "academicYear": { "type": "string", "enum": ["YEAR_1", "YEAR_2", "YEAR_3", "YEAR_4", "YEAR_5"] },
+        "universityEmail": { "type": "string" },
+        "activationCodeSha256": { "type": "string" },
+        "boundUid": { "type": "string" },
+        "verificationMethod": { "type": "string", "enum": ["NONE", "EMAIL_MATCH", "ACTIVATION_CODE", "ADMIN_MANUAL"] },
+        "importBatchId": { "type": "string" },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentNumber", "fullName", "collegeId", "departmentId", "majorId", "groupId", "academicYear", "universityEmail", "activationCodeSha256", "boundUid", "verificationMethod", "importBatchId", "active", "updatedAt"]
+    },
+    "AffiliationChangeRequest": {
+      "title": "AffiliationChangeRequest",
+      "description": "Approval-gated change request for verified students",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "studentName": { "type": "string" },
+        "currentStudentNumber": { "type": "string" },
+        "currentDepartmentId": { "type": "string" },
+        "requestedStudentNumber": { "type": "string" },
+        "requestedCollegeId": { "type": "string" },
+        "requestedDepartmentId": { "type": "string" },
+        "requestedMajorId": { "type": "string" },
+        "requestedGroupId": { "type": "string" },
+        "requestedAcademicYear": { "type": "string" },
+        "reason": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "reviewedByUid": { "type": "string" },
+        "reviewNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "ImportBatchRecord": {
+      "title": "ImportBatchRecord",
+      "description": "Immutable summary of XLSX/CSV import runs",
+      "type": "object",
+      "properties": {
+        "importType": { "type": "string", "enum": ["STUDENT_ROSTER", "COURSE_SCHEDULE"] },
+        "departmentId": { "type": "string" },
+        "fileName": { "type": "string" },
+        "totalRows": { "type": "integer" },
+        "createdCount": { "type": "integer" },
+        "updatedCount": { "type": "integer" },
+        "skippedCount": { "type": "integer" },
+        "failedCount": { "type": "integer" },
+        "partialFailureSummary": { "type": "string" },
+        "uploadedByUid": { "type": "string" },
+        "uploadedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "NotificationDispatchLog": {
+      "title": "NotificationDispatchLog",
+      "description": "Privacy-preserving targeted notification dispatch metrics",
+      "type": "object",
+      "properties": {
+        "notificationId": { "type": "string" },
+        "postId": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "groupId": { "type": "string" },
+        "audienceKey": { "type": "string" },
+        "targetedCount": { "type": "integer" },
+        "successCount": { "type": "integer" },
+        "failureCount": { "type": "integer" },
+        "summary": { "type": "string" },
+        "dispatchedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      }
     }
   },
   "firestore": {
@@ -265,7 +365,7 @@
     },
     "/staff_roles/{userId}": {
       "schema": { "$ref": "#/entities/StaffRole" },
-      "description": "Trusted department head role assignments"
+      "description": "Trusted department head and dean role assignments"
     },
     "/colleges/{collegeId}": {
       "schema": { "$ref": "#/entities/College" },
@@ -279,9 +379,33 @@
       "schema": { "$ref": "#/entities/Major" },
       "description": "Reference majors list"
     },
+    "/study_groups/{groupId}": {
+      "schema": { "$ref": "#/entities/StudyGroup" },
+      "description": "Reference study groups (A, B, etc.) with immutable IDs"
+    },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "User academic profiles and enrollment metadata"
+    },
+    "/student_roster/{studentNumber}": {
+      "schema": { "$ref": "#/entities/StudentRosterEntry" },
+      "description": "Imported student roster for 2FA student identity binding"
+    },
+    "/student_activation_index/{ticketHash}": {
+      "schema": { "$ref": "#/entities/StudentRosterEntry" },
+      "description": "Zero-PII cryptographic ticket index keyed by SHA-256(studentNumber:activationCode)"
+    },
+    "/affiliation_change_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/AffiliationChangeRequest" },
+      "description": "Student affiliation modification requests requiring approval"
+    },
+    "/import_batches/{batchId}": {
+      "schema": { "$ref": "#/entities/ImportBatchRecord" },
+      "description": "Immutable Excel/CSV import batch summaries"
+    },
+    "/notification_dispatches/{dispatchId}": {
+      "schema": { "$ref": "#/entities/NotificationDispatchLog" },
+      "description": "Targeted notification delivery metric logs without device tokens"
     },
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/PrivateContact" },
@@ -305,7 +429,7 @@
     },
     "/course_schedules/{scheduleId}": {
       "schema": { "$ref": "#/entities/CourseScheduleEntry" },
-      "description": "Weekly department course schedule entries"
+      "description": "Weekly department course schedule entries isolated by study group"
     },
     "/regulations/{regulationId}": {
       "schema": { "$ref": "#/entities/RegulationDocument" },

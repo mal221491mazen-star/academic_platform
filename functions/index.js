@@ -87,11 +87,18 @@ exports.bootstrapSystemAdmin = onCall({ region: "us-central1" }, async (request)
   return { uid, role: "SYSTEM_ADMIN", status: "BOOTSTRAPPED" };
 });
 
+const crypto = require("crypto");
+
+async function getStaffRecord(uid) {
+  const snap = await db.collection("staff_roles").doc(uid).get();
+  return snap.exists ? snap.data() : null;
+}
+
 /**
  * Trusted server-side role assignment:
- * Allows an existing verified SYSTEM_ADMIN (via Auth custom claims or /admins/{uid}) to assign
- * STUDENT, DEPARTMENT_HEAD, or SYSTEM_ADMIN roles atomically across Auth Custom Claims,
- * /admins/{uid}, /staff_roles/{uid}, /users/{uid} display projection, and /audit_logs.
+ * Allows a verified SYSTEM_ADMIN to assign STUDENT, DEPARTMENT_HEAD, DEAN, or SYSTEM_ADMIN.
+ * Also allows an authorized DEAN (canManageDepartmentHeads === true) to assign/approve
+ * DEPARTMENT_HEAD strictly inside their own assignedDepartmentIds.
  */
 exports.assignAcademicRole = onCall({ region: "us-central1" }, async (request) => {
   if (!request.auth) {
@@ -99,15 +106,33 @@ exports.assignAcademicRole = onCall({ region: "us-central1" }, async (request) =
   }
   const callerUid = request.auth.uid;
   const callerIsAdmin = await isTrustedSystemAdmin(callerUid, request.auth.token);
-  if (!callerIsAdmin) {
-    throw new HttpsError("permission-denied", "Only verified system administrators may assign roles.");
+  const callerStaff = callerIsAdmin ? null : await getStaffRecord(callerUid);
+  const callerIsAuthorizedDean =
+    !callerIsAdmin &&
+    callerStaff &&
+    callerStaff.active === true &&
+    callerStaff.role === "DEAN" &&
+    callerStaff.canManageDepartmentHeads === true;
+
+  if (!callerIsAdmin && !callerIsAuthorizedDean) {
+    throw new HttpsError(
+      "permission-denied",
+      "Only verified system administrators or authorized deans may assign roles."
+    );
   }
 
-  const { targetUid, role, assignedDepartmentIds = [], verificationStatus = "APPROVED" } = request.data || {};
+  const {
+    targetUid,
+    role,
+    assignedDepartmentIds = [],
+    verificationStatus = "APPROVED",
+    canManageDepartmentHeads = false,
+  } = request.data || {};
+
   if (typeof targetUid !== "string" || !VALID_ID_RE.test(targetUid)) {
     throw new HttpsError("invalid-argument", "Invalid targetUid.");
   }
-  if (!["STUDENT", "DEPARTMENT_HEAD", "SYSTEM_ADMIN"].includes(role)) {
+  if (!["STUDENT", "DEPARTMENT_HEAD", "DEAN", "SYSTEM_ADMIN"].includes(role)) {
     throw new HttpsError("invalid-argument", "Unsupported role.");
   }
   if (!["PENDING", "APPROVED", "REJECTED", "SUSPENDED"].includes(verificationStatus)) {
@@ -117,24 +142,45 @@ exports.assignAcademicRole = onCall({ region: "us-central1" }, async (request) =
   const cleanDepts = Array.isArray(assignedDepartmentIds)
     ? [...new Set(assignedDepartmentIds.filter((d) => typeof d === "string" && VALID_ID_RE.test(d)))]
     : [];
-  if (role === "DEPARTMENT_HEAD" && cleanDepts.length === 0) {
-    throw new HttpsError("invalid-argument", "DEPARTMENT_HEAD requires at least one valid departmentId.");
+  if ((role === "DEPARTMENT_HEAD" || role === "DEAN") && cleanDepts.length === 0) {
+    throw new HttpsError("invalid-argument", `${role} requires at least one valid departmentId.`);
+  }
+
+  if (callerIsAuthorizedDean) {
+    if (targetUid === callerUid) {
+      throw new HttpsError("permission-denied", "Deans cannot modify their own role.");
+    }
+    if (role !== "DEPARTMENT_HEAD") {
+      throw new HttpsError("permission-denied", "Deans may only assign DEPARTMENT_HEAD roles.");
+    }
+    const allowedSet = new Set(callerStaff.assignedDepartmentIds || []);
+    if (!cleanDepts.every((d) => allowedSet.has(d))) {
+      throw new HttpsError(
+        "permission-denied",
+        "Dean cannot assign departments outside their authorized scope."
+      );
+    }
   }
 
   const targetUser = await auth.getUser(targetUid);
   const nextClaims = { ...(targetUser.customClaims || {}) };
+  const allowDeanManageHeads = role === "DEAN" && canManageDepartmentHeads === true;
+
   if (role === "SYSTEM_ADMIN") {
     nextClaims.admin = true;
     nextClaims.role = "SYSTEM_ADMIN";
     delete nextClaims.assignedDepartmentIds;
-  } else if (role === "DEPARTMENT_HEAD") {
+    delete nextClaims.canManageDepartmentHeads;
+  } else if (role === "DEPARTMENT_HEAD" || role === "DEAN") {
     nextClaims.admin = false;
-    nextClaims.role = "DEPARTMENT_HEAD";
+    nextClaims.role = role;
     nextClaims.assignedDepartmentIds = cleanDepts;
+    nextClaims.canManageDepartmentHeads = allowDeanManageHeads;
   } else {
     delete nextClaims.admin;
     nextClaims.role = "STUDENT";
     delete nextClaims.assignedDepartmentIds;
+    delete nextClaims.canManageDepartmentHeads;
   }
   await auth.setCustomUserClaims(targetUid, nextClaims);
 
@@ -150,12 +196,13 @@ exports.assignAcademicRole = onCall({ region: "us-central1" }, async (request) =
       grantedAt: FieldValue.serverTimestamp(),
     });
     batch.delete(staffRef);
-  } else if (role === "DEPARTMENT_HEAD") {
+  } else if (role === "DEPARTMENT_HEAD" || role === "DEAN") {
     batch.delete(adminRef);
     batch.set(staffRef, {
       uid: targetUid,
-      role: "DEPARTMENT_HEAD",
+      role,
       assignedDepartmentIds: cleanDepts,
+      canManageDepartmentHeads: allowDeanManageHeads,
       active: true,
       assignedByUid: callerUid,
       updatedAt: FieldValue.serverTimestamp(),
@@ -171,6 +218,7 @@ exports.assignAcademicRole = onCall({ region: "us-central1" }, async (request) =
       role,
       verificationStatus,
       assignedDepartmentIds: role === "STUDENT" ? [] : cleanDepts,
+      canManageDepartmentHeads: allowDeanManageHeads,
       updatedAt: FieldValue.serverTimestamp(),
     },
     { merge: true }
@@ -180,13 +228,110 @@ exports.assignAcademicRole = onCall({ region: "us-central1" }, async (request) =
     action: `ROLE_ASSIGNED_${role}`,
     actorUid: callerUid,
     actorName: request.auth.token.name || request.auth.token.email || callerUid,
-    departmentId: role === "DEPARTMENT_HEAD" ? cleanDepts[0] : "SYSTEM",
+    departmentId: cleanDepts[0] || "SYSTEM",
     targetType: "USER",
     targetId: targetUid,
     summary: `Server role assignment of ${role} for ${targetUid}`,
+    outcome: "SUCCESS",
+    scope: cleanDepts.join(","),
     createdAt: FieldValue.serverTimestamp(),
   });
 
   await batch.commit();
-  return { targetUid, role, assignedDepartmentIds: cleanDepts };
+  return {
+    targetUid,
+    role,
+    assignedDepartmentIds: cleanDepts,
+    canManageDepartmentHeads: allowDeanManageHeads,
+  };
+});
+
+/**
+ * Trusted server-side 2FA Student Roster Binding:
+ * Matches studentNumber against /student_roster/{studentNumber} and verifies either:
+ *   1. Verified Google Auth email === roster.universityEmail, OR
+ *   2. SHA-256(activationCode) === roster.activationCodeSha256
+ * Refuses auto-binding when already bound to a different UID or missing 2nd factor.
+ */
+exports.claimStudentRosterEnrollment = onCall({ region: "us-central1" }, async (request) => {
+  if (!request.auth) {
+    throw new HttpsError("unauthenticated", "Authentication is required.");
+  }
+  const { uid, token } = request.auth;
+  const { studentNumber = "", activationCode = "", displayName = "" } = request.data || {};
+  const cleanNum = String(studentNumber).trim().toUpperCase();
+  if (!VALID_ID_RE.test(cleanNum)) {
+    throw new HttpsError("invalid-argument", "Invalid studentNumber.");
+  }
+
+  const rosterRef = db.collection("student_roster").doc(cleanNum);
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(rosterRef);
+    if (!snap.exists) {
+      throw new HttpsError("not-found", "Student number not found in approved roster.");
+    }
+    const roster = snap.data();
+    if (!roster.active) {
+      throw new HttpsError("failed-precondition", "Roster entry is inactive.");
+    }
+    if (roster.boundUid && roster.boundUid !== uid) {
+      throw new HttpsError("already-exists", "Student number is already bound to another account.");
+    }
+
+    const verifiedEmail =
+      token.email_verified === true && typeof token.email === "string"
+        ? token.email.trim().toLowerCase()
+        : "";
+    const emailMatches =
+      Boolean(roster.universityEmail) &&
+      verifiedEmail === String(roster.universityEmail).trim().toLowerCase();
+
+    const codeHash = String(activationCode).trim()
+      ? crypto.createHash("sha256").update(String(activationCode).trim()).digest("hex")
+      : "";
+    const codeMatches = Boolean(codeHash) && codeHash === roster.activationCodeSha256;
+
+    if (!emailMatches && !codeMatches) {
+      throw new HttpsError(
+        "permission-denied",
+        "Second-factor verification (university email or activation code) did not match."
+      );
+    }
+
+    const method = emailMatches ? "EMAIL_MATCH" : "ACTIVATION_CODE";
+    tx.update(rosterRef, {
+      boundUid: uid,
+      verificationMethod: method,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    tx.set(
+      db.collection("users").doc(uid),
+      {
+        uid,
+        displayName: String(displayName).trim() || roster.fullName,
+        studentNumber: cleanNum,
+        role: "STUDENT",
+        verificationStatus: "APPROVED",
+        collegeId: roster.collegeId,
+        departmentId: roster.departmentId,
+        majorId: roster.majorId,
+        groupId: roster.groupId,
+        academicYear: roster.academicYear,
+        assignedDepartmentIds: [],
+        canManageDepartmentHeads: false,
+        rosterBound: true,
+        notificationsEnabled: true,
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+    return {
+      bound: true,
+      verificationMethod: method,
+      departmentId: roster.departmentId,
+      majorId: roster.majorId,
+      groupId: roster.groupId,
+      academicYear: roster.academicYear,
+    };
+  });
 });

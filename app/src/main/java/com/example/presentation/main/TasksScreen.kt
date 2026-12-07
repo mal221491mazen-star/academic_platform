@@ -85,6 +85,7 @@ import com.example.domain.model.AcademicTaskType
 import com.example.domain.model.AcademicYear
 import com.example.domain.model.Department
 import com.example.domain.model.Major
+import com.example.domain.model.StudyGroup
 import com.example.domain.model.TaskPriority
 import com.example.domain.model.UserProfile
 import com.example.presentation.common.AcademicNotificationHelper
@@ -116,6 +117,7 @@ fun TasksScreen(
     profile: UserProfile,
     departments: List<Department>,
     majors: List<Major>,
+    studyGroups: List<StudyGroup> = emptyList(),
     tasksState: UiState<List<AcademicTask>>,
     selectedManagementDeptId: String,
     isBusy: Boolean,
@@ -132,6 +134,7 @@ fun TasksScreen(
         collegeId: String,
         departmentId: String,
         majorId: String,
+        groupId: String,
         academicYear: AcademicYear,
         dueAtMillis: Long,
         points: Int,
@@ -148,7 +151,7 @@ fun TasksScreen(
     val activeDeptId = remember(profile, selectedManagementDeptId, departments) {
         when {
             profile.isSystemAdmin -> selectedManagementDeptId.ifBlank { profile.departmentId.ifBlank { departments.firstOrNull()?.id.orEmpty() } }
-            profile.isDepartmentHead -> selectedManagementDeptId.takeIf { it in profile.assignedDepartmentIds }
+            profile.isDepartmentHead || profile.isDean -> selectedManagementDeptId.takeIf { it in profile.assignedDepartmentIds }
                 ?: profile.assignedDepartmentIds.firstOrNull().orEmpty()
             else -> profile.departmentId
         }
@@ -477,10 +480,12 @@ fun TasksScreen(
     if (currentDetail != null) {
         val deptName = departments.firstOrNull { it.id == currentDetail.departmentId }?.nameAr ?: "القسم"
         val majorName = majors.firstOrNull { it.id == currentDetail.majorId }?.nameAr
+        val groupName = studyGroups.firstOrNull { it.id == currentDetail.groupId }?.nameAr
         TaskDetailBottomSheet(
             task = currentDetail,
             deptName = deptName,
             majorName = majorName,
+            groupName = groupName,
             canManage = profile.canManageDepartment(currentDetail.departmentId),
             isBusy = isBusy,
             onToggleCompleted = {
@@ -506,11 +511,12 @@ fun TasksScreen(
             activeDeptId = activeDeptId,
             departments = departments,
             majors = majors,
+            studyGroups = studyGroups,
             isBusy = isBusy,
             onDismiss = { showEditorDialog = false },
-            onSave = { id, title, desc, code, name, type, prio, colId, deptId, majId, year, due, pts, instr, method ->
+            onSave = { id, title, desc, code, name, type, prio, colId, deptId, majId, grpId, year, due, pts, instr, method ->
                 onSaveTask(
-                    id, title, desc, code, name, type, prio, colId, deptId, majId, year, due, pts, instr, method
+                    id, title, desc, code, name, type, prio, colId, deptId, majId, grpId, year, due, pts, instr, method
                 ) {
                     showEditorDialog = false
                     editingTask = null

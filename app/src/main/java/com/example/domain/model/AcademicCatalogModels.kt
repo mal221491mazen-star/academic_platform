@@ -27,3 +27,14 @@ data class Major(
     val active: Boolean = true,
     val sortOrder: Int = 0
 )
+
+data class StudyGroup(
+    val id: String,
+    val collegeId: String,
+    val departmentId: String,
+    val majorId: String = "",
+    val nameAr: String,
+    val code: String = "",
+    val active: Boolean = true,
+    val sortOrder: Int = 0
+)

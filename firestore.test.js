@@ -1340,3 +1340,843 @@ test("Storage rules mirror Firestore audience, department, MIME, and trusted rol
   assert.doesNotMatch(storageRules, /currentUserData\(\)\.role/);
   assert.doesNotMatch(storageRules, /currentUserData\(\)\.assignedDepartmentIds/);
 });
+
+test("End-to-end workflow: System Admin approves Dept Head who creates schedules, announcements, regulations, tasks & approves same-dept students", async () => {
+  await seedActorsAndCatalog();
+  const now = pastDate(5000);
+  const dueSoon = Date.now() + 86_400_000;
+  const PROMOTED_HEAD_UID = "promoted_is_head_001";
+  const PENDING_IS_STU_UID = "pending_is_y2_001";
+
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const promotedHeadDb = testEnv.authenticatedContext(PROMOTED_HEAD_UID).firestore();
+  const pendingIsStuDb = testEnv.authenticatedContext(PENDING_IS_STU_UID).firestore();
+  const approvedIsStuDb = testEnv.authenticatedContext(STUDENT_IS_Y2_UID).firestore();
+  const approvedCsStuDb = testEnv.authenticatedContext(STUDENT_CS_Y2_UID).firestore();
+
+  // 1. Both users register as STUDENT + PENDING in dept_is
+  await assertSucceeds(
+    promotedHeadDb.collection("users").doc(PROMOTED_HEAD_UID).set({
+      uid: PROMOTED_HEAD_UID,
+      displayName: "د. طارق مرشح لرئاسة القسم",
+      studentNumber: "",
+      role: "STUDENT",
+      verificationStatus: "PENDING",
+      collegeId: "col_eng",
+      departmentId: "dept_is",
+      majorId: "major_bis",
+      academicYear: "ALL",
+      assignedDepartmentIds: [],
+      notificationsEnabled: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    pendingIsStuDb.collection("users").doc(PENDING_IS_STU_UID).set({
+      uid: PENDING_IS_STU_UID,
+      displayName: "ليلى طالبة نظم معلومات",
+      studentNumber: "20260777",
+      role: "STUDENT",
+      verificationStatus: "PENDING",
+      collegeId: "col_eng",
+      departmentId: "dept_is",
+      majorId: "major_bis",
+      academicYear: "YEAR_2",
+      assignedDepartmentIds: [],
+      notificationsEnabled: true,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Before System Admin approval, candidate has zero staff permissions
+  await assertFails(
+    promotedHeadDb.collection("course_schedules").doc("sched_is_pre").set({
+      collegeId: "col_eng",
+      departmentId: "dept_is",
+      majorId: "",
+      academicYear: "YEAR_2",
+      dayOfWeek: "SUNDAY",
+      startTime: "08:30",
+      endTime: "10:00",
+      courseCode: "IS202",
+      courseName: "نظم إدارة قواعد البيانات",
+      instructorName: "د. طارق مرشح لرئاسة القسم",
+      room: "قاعة 205",
+      sessionType: "LECTURE",
+      notes: "",
+      active: true,
+      createdByUid: PROMOTED_HEAD_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. System Admin approves & designates PROMOTED_HEAD_UID as DEPARTMENT_HEAD for dept_is (atomic batch matching app repository)
+  const assignBatch = adminDb.batch();
+  assignBatch.set(adminDb.collection("staff_roles").doc(PROMOTED_HEAD_UID), {
+    uid: PROMOTED_HEAD_UID,
+    role: "DEPARTMENT_HEAD",
+    assignedDepartmentIds: ["dept_is"],
+    active: true,
+    assignedByUid: ADMIN_UID,
+    updatedAt: pastDate(2000),
+  });
+  assignBatch.update(adminDb.collection("users").doc(PROMOTED_HEAD_UID), {
+    role: "DEPARTMENT_HEAD",
+    verificationStatus: "APPROVED",
+    assignedDepartmentIds: ["dept_is"],
+    updatedAt: pastDate(2000),
+  });
+  await assertSucceeds(assignBatch.commit());
+
+  // 3. Promoted Dept Head approves same-department student (denied for dept_cs)
+  await assertSucceeds(
+    promotedHeadDb.collection("users").doc(PENDING_IS_STU_UID).update({
+      verificationStatus: "APPROVED",
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    promotedHeadDb.collection("users").doc(STUDENT_CS_Y1_PENDING_UID).update({
+      verificationStatus: "APPROVED",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // 4. Promoted Dept Head creates schedule, announcement + notification, department regulation PDF, and task for dept_is
+  await assertSucceeds(
+    promotedHeadDb.collection("course_schedules").doc("sched_is_official").set({
+      collegeId: "col_eng",
+      departmentId: "dept_is",
+      majorId: "",
+      academicYear: "YEAR_2",
+      dayOfWeek: "SUNDAY",
+      startTime: "08:30",
+      endTime: "10:00",
+      courseCode: "IS202",
+      courseName: "نظم إدارة قواعد البيانات",
+      instructorName: "د. طارق",
+      room: "قاعة 205",
+      sessionType: "LECTURE",
+      notes: "محاضرة أسبوعية إلزامية",
+      active: true,
+      createdByUid: PROMOTED_HEAD_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    promotedHeadDb.collection("posts").doc("post_is_official").set({
+      title: "إعلان بدء التدريب العملي لقسم نظم المعلومات",
+      content: "على طلبة السنة الثانية التسجيل في المعمل قبل نهاية الأسبوع.",
+      category: "ANNOUNCEMENT",
+      status: "PUBLISHED",
+      collegeId: "col_eng",
+      departmentId: "dept_is",
+      majorId: "",
+      academicYear: "YEAR_2",
+      audienceKey: "dept:dept_is|year:YEAR_2",
+      attachments: [],
+      notifyAudience: true,
+      createdByUid: PROMOTED_HEAD_UID,
+      createdByName: "د. طارق مرشح لرئاسة القسم",
+      updatedByUid: PROMOTED_HEAD_UID,
+      createdAt: now,
+      publishedAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    promotedHeadDb.collection("notifications").doc("notif_is_official").set({
+      postId: "post_is_official",
+      title: "إعلان بدء التدريب العملي لقسم نظم المعلومات",
+      body: "على طلبة السنة الثانية التسجيل في المعمل قبل نهاية الأسبوع.",
+      category: "ANNOUNCEMENT",
+      departmentId: "dept_is",
+      audienceKey: "dept:dept_is|year:YEAR_2",
+      createdByUid: PROMOTED_HEAD_UID,
+      createdAt: now,
+    })
+  );
+  await assertSucceeds(
+    promotedHeadDb.collection("regulations").doc("reg_is_official").set({
+      title: "لائحة مشاريع التخرج لقسم نظم المعلومات",
+      description: "ضوابط إعداد ومناقشة مشاريع التخرج في القسم.",
+      documentCode: "REG-IS-2026",
+      scope: "DEPARTMENT",
+      collegeId: "col_eng",
+      departmentId: "dept_is",
+      academicLevel: "ALL",
+      versionLabel: "2026",
+      fileName: "is_graduation_bylaws.pdf",
+      fileSizeBytes: 210000,
+      pdfUrl: "https://univ.example.edu/is_graduation_bylaws.pdf",
+      articleHighlights: "المادة 1: الالتزام بالخطة البحثية المعتمدة.",
+      active: true,
+      createdByUid: PROMOTED_HEAD_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    promotedHeadDb.collection("tasks").doc("task_is_official").set({
+      title: "تصميم مخطط ER لنظام المكتبة",
+      description: "إعداد مخطط الكيانات والعلاقات وتسليمه بصيغة PDF.",
+      courseCode: "IS202",
+      courseName: "نظم إدارة قواعد البيانات",
+      taskType: "ASSIGNMENT",
+      priority: "HIGH",
+      collegeId: "col_eng",
+      departmentId: "dept_is",
+      majorId: "",
+      academicYear: "YEAR_2",
+      audienceKey: "dept:dept_is|year:YEAR_2",
+      dueAtMillis: dueSoon,
+      points: 15,
+      instructorName: "د. طارق",
+      submissionMethod: "رفع PDF عبر البوابة",
+      active: true,
+      createdByUid: PROMOTED_HEAD_UID,
+      createdByName: "د. طارق مرشح لرئاسة القسم",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Promoted Dept Head STILL cannot create UNIVERSITY regulations or dept_cs records
+  await assertFails(
+    promotedHeadDb.collection("regulations").doc("reg_uni_denied").set({
+      title: "لائحة جامعة مرفوضة",
+      description: "غير مصرح لرئيس القسم إنشاء لائحة جامعة.",
+      documentCode: "REG-UNI-NO",
+      scope: "UNIVERSITY",
+      collegeId: "col_eng",
+      departmentId: "",
+      academicLevel: "ALL",
+      versionLabel: "2026",
+      fileName: "uni_no.pdf",
+      fileSizeBytes: 120000,
+      pdfUrl: "",
+      articleHighlights: "غير مصرح.",
+      active: true,
+      createdByUid: PROMOTED_HEAD_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    promotedHeadDb.collection("posts").doc("post_cs_denied").set({
+      title: "منشور لقسم آخر مرفوض",
+      content: "لا يحق لرئيس قسم نظم المعلومات النشر لعلوم الحاسوب.",
+      category: "ANNOUNCEMENT",
+      status: "PUBLISHED",
+      collegeId: "col_eng",
+      departmentId: "dept_cs",
+      majorId: "",
+      academicYear: "ALL",
+      audienceKey: "dept:dept_cs",
+      attachments: [],
+      notifyAudience: false,
+      createdByUid: PROMOTED_HEAD_UID,
+      createdByName: "د. طارق مرشح لرئاسة القسم",
+      updatedByUid: PROMOTED_HEAD_UID,
+      createdAt: now,
+      publishedAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 5. Same-department students (both previously approved and newly approved) can read all created dept_is content
+  for (const stuDb of [approvedIsStuDb, pendingIsStuDb]) {
+    await assertSucceeds(stuDb.collection("course_schedules").doc("sched_is_official").get());
+    await assertSucceeds(stuDb.collection("posts").doc("post_is_official").get());
+    await assertSucceeds(stuDb.collection("notifications").doc("notif_is_official").get());
+    await assertSucceeds(stuDb.collection("regulations").doc("reg_is_official").get());
+    await assertSucceeds(stuDb.collection("tasks").doc("task_is_official").get());
+  }
+
+  // 6. Approved student from another department (dept_cs) is strictly denied reading all dept_is content
+  await assertFails(approvedCsStuDb.collection("course_schedules").doc("sched_is_official").get());
+  await assertFails(approvedCsStuDb.collection("posts").doc("post_is_official").get());
+  await assertFails(approvedCsStuDb.collection("notifications").doc("notif_is_official").get());
+  await assertFails(approvedCsStuDb.collection("regulations").doc("reg_is_official").get());
+  await assertFails(approvedCsStuDb.collection("tasks").doc("task_is_official").get());
+});
+
+const crypto = require("crypto");
+
+function ticketHash(studentNumber, code) {
+  return crypto
+    .createHash("sha256")
+    .update(`${studentNumber.trim().toUpperCase()}:${code.trim()}`)
+    .digest("hex");
+}
+
+test("Dean multi-department RBAC & delegated department head approval", async () => {
+  await seedActorsAndCatalog();
+  const now = pastDate(10000);
+  const DEAN_CS_RO_UID = "dean_cs_readonly";
+  const DEAN_DELEGATED_UID = "dean_delegated_001";
+  const CANDIDATE_UID = "head_candidate_cs";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("departments").doc("dept_arch").set({
+      collegeId: "col_eng",
+      nameAr: "قسم العمارة",
+      nameEn: "Architecture",
+      code: "ARCH",
+      active: true,
+      sortOrder: 3,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("staff_roles").doc(DEAN_CS_RO_UID).set({
+      uid: DEAN_CS_RO_UID,
+      role: "DEAN",
+      assignedDepartmentIds: ["dept_cs", "dept_is"],
+      canManageDepartmentHeads: false,
+      active: true,
+      assignedByUid: ADMIN_UID,
+      updatedAt: now,
+    });
+    await db.collection("users").doc(DEAN_CS_RO_UID).set({
+      uid: DEAN_CS_RO_UID,
+      displayName: "عميد للمتابعة فقط",
+      studentNumber: "",
+      role: "DEAN",
+      verificationStatus: "APPROVED",
+      collegeId: "col_eng",
+      departmentId: "dept_cs",
+      majorId: "major_ai",
+      groupId: "",
+      academicYear: "ALL",
+      assignedDepartmentIds: ["dept_cs", "dept_is"],
+      canManageDepartmentHeads: false,
+      rosterBound: false,
+      notificationsEnabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await db.collection("staff_roles").doc(DEAN_DELEGATED_UID).set({
+      uid: DEAN_DELEGATED_UID,
+      role: "DEAN",
+      assignedDepartmentIds: ["dept_cs", "dept_is"],
+      canManageDepartmentHeads: true,
+      active: true,
+      assignedByUid: ADMIN_UID,
+      updatedAt: now,
+    });
+    await db.collection("users").doc(DEAN_DELEGATED_UID).set({
+      uid: DEAN_DELEGATED_UID,
+      displayName: "عميد الكلية المخول",
+      studentNumber: "",
+      role: "DEAN",
+      verificationStatus: "APPROVED",
+      collegeId: "col_eng",
+      departmentId: "dept_cs",
+      majorId: "major_ai",
+      groupId: "",
+      academicYear: "ALL",
+      assignedDepartmentIds: ["dept_cs", "dept_is"],
+      canManageDepartmentHeads: true,
+      rosterBound: false,
+      notificationsEnabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await db.collection("users").doc(CANDIDATE_UID).set({
+      uid: CANDIDATE_UID,
+      displayName: "د. مرشح لعلوم الحاسوب",
+      studentNumber: "",
+      role: "STUDENT",
+      verificationStatus: "PENDING",
+      collegeId: "col_eng",
+      departmentId: "dept_cs",
+      majorId: "major_ai",
+      groupId: "",
+      academicYear: "ALL",
+      assignedDepartmentIds: [],
+      canManageDepartmentHeads: false,
+      rosterBound: false,
+      notificationsEnabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await db.collection("posts").doc("post_cs_1").set({
+      title: "إعلان لعلوم الحاسوب",
+      content: "تفاصيل إعلان قسم علوم الحاسوب المعتمدة.",
+      category: "ANNOUNCEMENT",
+      status: "PUBLISHED",
+      collegeId: "col_eng",
+      departmentId: "dept_cs",
+      majorId: "",
+      groupId: "",
+      academicYear: "ALL",
+      audienceKey: "dept:dept_cs",
+      attachments: [],
+      notifyAudience: false,
+      createdByUid: HEAD_CS_UID,
+      createdByName: "د. خالد",
+      updatedByUid: HEAD_CS_UID,
+      createdAt: now,
+      publishedAt: now,
+      updatedAt: now,
+    });
+    await db.collection("posts").doc("post_arch_1").set({
+      title: "إعلان لقسم العمارة",
+      content: "محتوى خاص بقسم العمارة غير مسند للعميد.",
+      category: "ANNOUNCEMENT",
+      status: "PUBLISHED",
+      collegeId: "col_eng",
+      departmentId: "dept_arch",
+      majorId: "",
+      groupId: "",
+      academicYear: "ALL",
+      audienceKey: "dept:dept_arch",
+      attachments: [],
+      notifyAudience: false,
+      createdByUid: ADMIN_UID,
+      createdByName: "مشرف النظام",
+      updatedByUid: ADMIN_UID,
+      createdAt: now,
+      publishedAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const roDeanDb = testEnv.authenticatedContext(DEAN_CS_RO_UID).firestore();
+  const delegatedDeanDb = testEnv.authenticatedContext(DEAN_DELEGATED_UID).firestore();
+
+  // Read-only Dean CAN read assigned department posts & users, DENIED unassigned dept_arch
+  await assertSucceeds(roDeanDb.collection("posts").doc("post_cs_1").get());
+  await assertSucceeds(roDeanDb.collection("users").doc(STUDENT_CS_Y2_UID).get());
+  await assertFails(roDeanDb.collection("posts").doc("post_arch_1").get());
+
+  // Read-only Dean CANNOT create posts or appoint department heads
+  await assertFails(
+    roDeanDb.collection("posts").doc("dean_post_denied").set({
+      title: "منشور غير مصرح للعميد",
+      content: "العميد للمتابعة والإشراف فقط.",
+      category: "ANNOUNCEMENT",
+      status: "PUBLISHED",
+      collegeId: "col_eng",
+      departmentId: "dept_cs",
+      majorId: "",
+      groupId: "",
+      academicYear: "ALL",
+      audienceKey: "dept:dept_cs",
+      attachments: [],
+      notifyAudience: false,
+      createdByUid: DEAN_CS_RO_UID,
+      createdByName: "عميد للمتابعة فقط",
+      updatedByUid: DEAN_CS_RO_UID,
+      createdAt: now,
+      publishedAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    roDeanDb.collection("staff_roles").doc(CANDIDATE_UID).set({
+      uid: CANDIDATE_UID,
+      role: "DEPARTMENT_HEAD",
+      assignedDepartmentIds: ["dept_cs"],
+      active: true,
+      assignedByUid: DEAN_CS_RO_UID,
+      updatedAt: now,
+    })
+  );
+
+  // Delegated Dean CAN appoint DEPARTMENT_HEAD inside assignedDepartmentIds via atomic batch
+  const okBatch = delegatedDeanDb.batch();
+  okBatch.set(delegatedDeanDb.collection("staff_roles").doc(CANDIDATE_UID), {
+    uid: CANDIDATE_UID,
+    role: "DEPARTMENT_HEAD",
+    assignedDepartmentIds: ["dept_cs"],
+    canManageDepartmentHeads: false,
+    active: true,
+    assignedByUid: DEAN_DELEGATED_UID,
+    updatedAt: now,
+  });
+  okBatch.update(delegatedDeanDb.collection("users").doc(CANDIDATE_UID), {
+    role: "DEPARTMENT_HEAD",
+    verificationStatus: "APPROVED",
+    assignedDepartmentIds: ["dept_cs"],
+    updatedAt: now,
+  });
+  await assertSucceeds(okBatch.commit());
+
+  // Delegated Dean CANNOT appoint inside unassigned dept_arch, CANNOT appoint DEAN, and CANNOT modify self
+  await assertFails(
+    delegatedDeanDb.collection("staff_roles").doc(CANDIDATE_UID).set({
+      uid: CANDIDATE_UID,
+      role: "DEPARTMENT_HEAD",
+      assignedDepartmentIds: ["dept_arch"],
+      active: true,
+      assignedByUid: DEAN_DELEGATED_UID,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    delegatedDeanDb.collection("staff_roles").doc(CANDIDATE_UID).set({
+      uid: CANDIDATE_UID,
+      role: "DEAN",
+      assignedDepartmentIds: ["dept_cs"],
+      active: true,
+      assignedByUid: DEAN_DELEGATED_UID,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    delegatedDeanDb.collection("staff_roles").doc(DEAN_DELEGATED_UID).set({
+      uid: DEAN_DELEGATED_UID,
+      role: "DEPARTMENT_HEAD",
+      assignedDepartmentIds: ["dept_cs"],
+      active: true,
+      assignedByUid: DEAN_DELEGATED_UID,
+      updatedAt: now,
+    })
+  );
+});
+
+test("StudyGroups RBAC and group-scoped student audience isolation", async () => {
+  await seedActorsAndCatalog();
+  const now = pastDate(10000);
+  const STU_A_UID = "stu_cs_group_a";
+  const STU_B_UID = "stu_cs_group_b";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(STU_A_UID).set({
+      uid: STU_A_UID,
+      displayName: "طالب مجموعة أ",
+      studentNumber: "20241001",
+      role: "STUDENT",
+      verificationStatus: "APPROVED",
+      collegeId: "col_eng",
+      departmentId: "dept_cs",
+      majorId: "major_ai",
+      groupId: "grp_a",
+      academicYear: "YEAR_2",
+      assignedDepartmentIds: [],
+      rosterBound: true,
+      notificationsEnabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("users").doc(STU_B_UID).set({
+      uid: STU_B_UID,
+      displayName: "طالب مجموعة ب",
+      studentNumber: "20241002",
+      role: "STUDENT",
+      verificationStatus: "APPROVED",
+      collegeId: "col_eng",
+      departmentId: "dept_cs",
+      majorId: "major_ai",
+      groupId: "grp_b",
+      academicYear: "YEAR_2",
+      assignedDepartmentIds: [],
+      rosterBound: true,
+      notificationsEnabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("posts").doc("post_grp_a").set({
+      title: "تنبيه لمجموعة A فقط",
+      content: "موعد المختبر الإضافي لمجموعة A غدًا صباحًا.",
+      category: "ANNOUNCEMENT",
+      status: "PUBLISHED",
+      collegeId: "col_eng",
+      departmentId: "dept_cs",
+      majorId: "major_ai",
+      groupId: "grp_a",
+      academicYear: "YEAR_2",
+      audienceKey: "dept:dept_cs|major:major_ai|group:grp_a|year:YEAR_2",
+      attachments: [],
+      notifyAudience: true,
+      createdByUid: HEAD_CS_UID,
+      createdByName: "د. خالد",
+      updatedByUid: HEAD_CS_UID,
+      createdAt: now,
+      publishedAt: now,
+      updatedAt: now,
+    });
+    await db.collection("course_schedules").doc("sched_grp_a").set({
+      collegeId: "col_eng",
+      departmentId: "dept_cs",
+      majorId: "major_ai",
+      groupId: "grp_a",
+      academicYear: "YEAR_2",
+      dayOfWeek: "MONDAY",
+      startTime: "10:00",
+      endTime: "12:00",
+      courseCode: "CS210",
+      courseName: "هياكل البيانات",
+      instructorName: "م. سلمى",
+      room: "معمل 3",
+      sessionType: "LAB",
+      academicTerm: "2026-1",
+      notes: "",
+      active: true,
+      createdByUid: HEAD_CS_UID,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const headCsDb = testEnv.authenticatedContext(HEAD_CS_UID).firestore();
+  const stuADb = testEnv.authenticatedContext(STU_A_UID).firestore();
+  const stuBDb = testEnv.authenticatedContext(STU_B_UID).firestore();
+
+  // Dept Head can create study_group in own dept, denied in dept_is
+  await assertSucceeds(
+    headCsDb.collection("study_groups").doc("grp_cs_a").set({
+      collegeId: "col_eng",
+      departmentId: "dept_cs",
+      majorId: "major_ai",
+      nameAr: "مجموعة A",
+      code: "A",
+      active: true,
+      sortOrder: 1,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    headCsDb.collection("study_groups").doc("grp_is_a").set({
+      collegeId: "col_eng",
+      departmentId: "dept_is",
+      majorId: "major_bis",
+      nameAr: "مجموعة A",
+      code: "A",
+      active: true,
+      sortOrder: 1,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Group A student can read Group A post & schedule; Group B student is strictly denied
+  await assertSucceeds(stuADb.collection("posts").doc("post_grp_a").get());
+  await assertSucceeds(stuADb.collection("course_schedules").doc("sched_grp_a").get());
+  await assertFails(stuBDb.collection("posts").doc("post_grp_a").get());
+  await assertFails(stuBDb.collection("course_schedules").doc("sched_grp_a").get());
+});
+
+test("Student Roster 2FA claiming, hijack prevention, locked affiliation & change requests", async () => {
+  await seedActorsAndCatalog();
+  const now = pastDate(10000);
+  const NEW_STU_1_UID = "new_stu_claim_1";
+  const NEW_STU_2_UID = "new_stu_attacker_2";
+  const STU_EMAIL_UID = "new_stu_email_3";
+  const ACT_CODE = "K9P4Q2";
+  const TICKET_ID = ticketHash("20260001", ACT_CODE);
+
+  const headCsDb = testEnv.authenticatedContext(HEAD_CS_UID).firestore();
+
+  // 1. Dept Head imports roster entry + activation ticket for dept_cs (denied for dept_is)
+  const importBatch = headCsDb.batch();
+  importBatch.set(headCsDb.collection("student_roster").doc("20260001"), {
+    studentNumber: "20260001",
+    fullName: "عمر طالب مستجد",
+    collegeId: "col_eng",
+    departmentId: "dept_cs",
+    majorId: "major_ai",
+    groupId: "grp_a",
+    academicYear: "YEAR_1",
+    universityEmail: "",
+    activationCodeSha256: TICKET_ID,
+    boundUid: "",
+    verificationMethod: "NONE",
+    importBatchId: "batch_cs_1",
+    active: true,
+    updatedAt: now,
+  });
+  importBatch.set(headCsDb.collection("student_activation_index").doc(TICKET_ID), {
+    studentNumber: "20260001",
+    collegeId: "col_eng",
+    departmentId: "dept_cs",
+    majorId: "major_ai",
+    groupId: "grp_a",
+    academicYear: "YEAR_1",
+    used: false,
+    boundUid: "",
+    updatedAt: now,
+  });
+  importBatch.set(headCsDb.collection("import_batches").doc("batch_cs_1"), {
+    importType: "STUDENT_ROSTER",
+    departmentId: "dept_cs",
+    fileName: "cs_students.xlsx",
+    totalRows: 1,
+    createdCount: 1,
+    updatedCount: 0,
+    skippedCount: 0,
+    failedCount: 0,
+    partialFailureSummary: "",
+    uploadedByUid: HEAD_CS_UID,
+    uploadedByName: "د. خالد رئيس القسم",
+    createdAt: now,
+  });
+  await assertSucceeds(importBatch.commit());
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("student_roster").doc("20260002").set({
+      studentNumber: "20260002",
+      fullName: "لينا بريد جامعي",
+      collegeId: "col_eng",
+      departmentId: "dept_cs",
+      majorId: "major_ai",
+      groupId: "grp_b",
+      academicYear: "YEAR_1",
+      universityEmail: "lena@univ.edu",
+      activationCodeSha256: "",
+      boundUid: "",
+      verificationMethod: "NONE",
+      importBatchId: "batch_cs_1",
+      active: true,
+      updatedAt: now,
+    });
+  });
+
+  // 2. Unbound student cannot list roster PII or read unrelated student entry
+  const stu1Db = testEnv.authenticatedContext(NEW_STU_1_UID, { email: "omar@gmail.com", email_verified: true }).firestore();
+  const stu2Db = testEnv.authenticatedContext(NEW_STU_2_UID, { email: "attacker@gmail.com", email_verified: true }).firestore();
+  await assertFails(stu1Db.collection("student_roster").get());
+  await assertFails(stu1Db.collection("student_roster").doc("20260002").get());
+
+  // 3. Atomic 2FA claim via single-use activation ticket succeeds for Student 1
+  const claimBatch = stu1Db.batch();
+  claimBatch.update(stu1Db.collection("student_activation_index").doc(TICKET_ID), {
+    used: true,
+    boundUid: NEW_STU_1_UID,
+    updatedAt: now,
+  });
+  claimBatch.update(stu1Db.collection("student_roster").doc("20260001"), {
+    boundUid: NEW_STU_1_UID,
+    verificationMethod: "ACTIVATION_CODE",
+    lastClaimTicketHash: TICKET_ID,
+    updatedAt: now,
+  });
+  claimBatch.set(stu1Db.collection("users").doc(NEW_STU_1_UID), {
+    uid: NEW_STU_1_UID,
+    displayName: "عمر طالب مستجد",
+    studentNumber: "20260001",
+    role: "STUDENT",
+    verificationStatus: "APPROVED",
+    collegeId: "col_eng",
+    departmentId: "dept_cs",
+    majorId: "major_ai",
+    groupId: "grp_a",
+    academicYear: "YEAR_1",
+    assignedDepartmentIds: [],
+    canManageDepartmentHeads: false,
+    rosterBound: true,
+    notificationsEnabled: true,
+    createdAt: now,
+    updatedAt: now,
+  });
+  await assertSucceeds(claimBatch.commit());
+
+  // 4. Second user CANNOT reuse the spent activation ticket or hijack bound studentNumber 20260001
+  const hijackBatch = stu2Db.batch();
+  hijackBatch.update(stu2Db.collection("student_activation_index").doc(TICKET_ID), {
+    used: true,
+    boundUid: NEW_STU_2_UID,
+    updatedAt: now,
+  });
+  hijackBatch.update(stu2Db.collection("student_roster").doc("20260001"), {
+    boundUid: NEW_STU_2_UID,
+    verificationMethod: "ACTIVATION_CODE",
+    lastClaimTicketHash: TICKET_ID,
+    updatedAt: now,
+  });
+  await assertFails(hijackBatch.commit());
+
+  // 5. Verified Google Email match succeeds for STU_EMAIL_UID claiming 20260002
+  const emailStuDb = testEnv.authenticatedContext(STU_EMAIL_UID, { email: "lena@univ.edu", email_verified: true }).firestore();
+  await assertSucceeds(emailStuDb.collection("student_roster").doc("20260002").get());
+  const emailClaimBatch = emailStuDb.batch();
+  emailClaimBatch.update(emailStuDb.collection("student_roster").doc("20260002"), {
+    boundUid: STU_EMAIL_UID,
+    verificationMethod: "EMAIL_MATCH",
+    updatedAt: now,
+  });
+  emailClaimBatch.set(emailStuDb.collection("users").doc(STU_EMAIL_UID), {
+    uid: STU_EMAIL_UID,
+    displayName: "لينا بريد جامعي",
+    studentNumber: "20260002",
+    role: "STUDENT",
+    verificationStatus: "APPROVED",
+    collegeId: "col_eng",
+    departmentId: "dept_cs",
+    majorId: "major_ai",
+    groupId: "grp_b",
+    academicYear: "YEAR_1",
+    assignedDepartmentIds: [],
+    canManageDepartmentHeads: false,
+    rosterBound: true,
+    notificationsEnabled: true,
+    createdAt: now,
+    updatedAt: now,
+  });
+  await assertSucceeds(emailClaimBatch.commit());
+
+  // 6. Bound/approved student CANNOT self-edit studentNumber or groupId directly on /users/{uid}
+  await assertFails(
+    stu1Db.collection("users").doc(NEW_STU_1_UID).update({
+      groupId: "grp_b",
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    stu1Db.collection("users").doc(NEW_STU_1_UID).update({
+      studentNumber: "20269999",
+      updatedAt: now,
+    })
+  );
+
+  // 7. Student CAN submit affiliation change request, and Dept Head can approve it
+  await assertSucceeds(
+    stu1Db.collection("affiliation_change_requests").doc("req_grp_1").set({
+      uid: NEW_STU_1_UID,
+      studentName: "عمر طالب مستجد",
+      currentStudentNumber: "20260001",
+      currentDepartmentId: "dept_cs",
+      requestedStudentNumber: "20260001",
+      requestedCollegeId: "col_eng",
+      requestedDepartmentId: "dept_cs",
+      requestedMajorId: "major_ai",
+      requestedGroupId: "grp_b",
+      requestedAcademicYear: "YEAR_1",
+      reason: "الانتقال لمجموعة ب لتعارض المواعيد",
+      status: "PENDING",
+      reviewedByUid: "",
+      reviewNote: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    headCsDb.collection("affiliation_change_requests").doc("req_grp_1").update({
+      status: "APPROVED",
+      reviewedByUid: HEAD_CS_UID,
+      reviewNote: "تمت الموافقة على النقل",
+      updatedAt: now,
+    })
+  );
+
+  // 8. Import batches & notification dispatches are immutable once written
+  await assertFails(
+    headCsDb.collection("import_batches").doc("batch_cs_1").update({ createdCount: 99 })
+  );
+  await assertFails(
+    headCsDb.collection("import_batches").doc("batch_cs_1").delete()
+  );
+});
+

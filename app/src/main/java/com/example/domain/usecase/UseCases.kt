@@ -36,6 +36,7 @@ class SubmitEnrollmentUseCase(
         collegeId: String,
         departmentId: String,
         majorId: String,
+        groupId: String = "",
         academicYear: AcademicYear
     ): Result<Unit> {
         val trimmedName = displayName.trim()
@@ -59,6 +60,7 @@ class SubmitEnrollmentUseCase(
             collegeId = collegeId,
             departmentId = departmentId,
             majorId = majorId,
+            groupId = groupId.trim(),
             academicYear = academicYear
         )
     }
@@ -83,6 +85,7 @@ class SaveAcademicPostUseCase(
         collegeId: String,
         departmentId: String,
         majorId: String,
+        groupId: String = "",
         academicYear: AcademicYear,
         dueAtMillis: Long?,
         courseName: String?,
@@ -123,8 +126,9 @@ class SaveAcademicPostUseCase(
             }
         }
 
+        val cleanGroupId = groupId.trim()
         val isNew = existingPostId.isNullOrBlank()
-        val audienceKey = AcademicPost.buildAudienceKey(departmentId, majorId, academicYear)
+        val audienceKey = AcademicPost.buildAudienceKey(departmentId, majorId, academicYear, cleanGroupId)
         val post = AcademicPost(
             id = existingPostId.orEmpty(),
             title = trimmedTitle,
@@ -134,6 +138,7 @@ class SaveAcademicPostUseCase(
             collegeId = collegeId,
             departmentId = departmentId,
             majorId = majorId,
+            groupId = cleanGroupId,
             academicYear = academicYear,
             audienceKey = audienceKey,
             dueAtMillis = if (category == PostCategory.TASK) dueAtMillis else null,
@@ -159,7 +164,8 @@ class SaveAcademicPostUseCase(
             departmentId = departmentId,
             targetType = "POST",
             targetId = savedId,
-            summary = "${if (isNew) "إنشاء" else "تحديث"} ${category.arabicLabel}: $trimmedTitle (${status.arabicLabel})"
+            summary = "${if (isNew) "إنشاء" else "تحديث"} ${category.arabicLabel}: $trimmedTitle (${status.arabicLabel})",
+            scope = audienceKey
         )
 
         if (status == PostStatus.PUBLISHED && notifyAudience) {
@@ -169,6 +175,7 @@ class SaveAcademicPostUseCase(
                 body = trimmedContent.take(140),
                 category = category,
                 departmentId = departmentId,
+                groupId = cleanGroupId,
                 audienceKey = audienceKey,
                 createdByUid = actor.uid
             )
@@ -201,7 +208,8 @@ class ChangePostStatusUseCase(
                 departmentId = post.departmentId,
                 targetType = "POST",
                 targetId = post.id,
-                summary = "تغيير حالة «${post.title}» إلى ${newStatus.arabicLabel}"
+                summary = "تغيير حالة «${post.title}» إلى ${newStatus.arabicLabel}",
+                scope = post.audienceKey
             )
             if (newStatus == PostStatus.PUBLISHED && sendNotificationOnPublish) {
                 notificationRepository.createTargetedNotification(
@@ -210,6 +218,7 @@ class ChangePostStatusUseCase(
                     body = post.content.take(140),
                     category = post.category,
                     departmentId = post.departmentId,
+                    groupId = post.groupId,
                     audienceKey = post.audienceKey,
                     createdByUid = actor.uid
                 )
@@ -259,32 +268,62 @@ class AssignDepartmentRoleUseCase(
         targetUser: UserProfile,
         newRole: UserRole,
         newStatus: VerificationStatus,
-        assignedDepartmentIds: List<String>
+        assignedDepartmentIds: List<String>,
+        canManageDepartmentHeads: Boolean = false
     ): Result<Unit> {
-        if (!actor.isSystemAdmin) {
-            return Result.failure(IllegalAccessException("تغيير الأدوار الإدارية متاح لمشرف النظام فقط."))
-        }
+        val cleanDepts = assignedDepartmentIds.distinct().filter { it.isNotBlank() }
         if (newRole == UserRole.SYSTEM_ADMIN) {
             return Result.failure(IllegalAccessException("منح صلاحية مشرف النظام يتم عبر العملية الخادمية الموثوقة فقط (Admin SDK / Custom Claims)."))
         }
-        if (newRole == UserRole.DEPARTMENT_HEAD && assignedDepartmentIds.isEmpty()) {
-            return Result.failure(IllegalArgumentException("يرجى تحديد قسم واحد على الأقل لرئيس القسم."))
+        if ((newRole == UserRole.DEPARTMENT_HEAD || newRole == UserRole.DEAN) && cleanDepts.isEmpty()) {
+            return Result.failure(IllegalArgumentException("يرجى تحديد قسم واحد على الأقل لهذه الصلاحية."))
         }
+
+        if (!actor.isSystemAdmin) {
+            val isAuthorizedDean = actor.isDean && actor.canManageDepartmentHeads
+            if (!isAuthorizedDean) {
+                return Result.failure(IllegalAccessException("تغيير الأدوار الإدارية متاح لمشرف النظام أو العميد المفوض فقط."))
+            }
+            if (targetUser.uid == actor.uid) {
+                return Result.failure(IllegalAccessException("لا يمكن تعديل صلاحياتك بنفسك."))
+            }
+            if (newRole == UserRole.DEAN || canManageDepartmentHeads) {
+                return Result.failure(IllegalAccessException("لا يملك العميد صلاحية ترقية عميد آخر أو منح تفويض إدارة الرؤساء."))
+            }
+            val scopeCheckDepts = if (newRole == UserRole.DEPARTMENT_HEAD) {
+                cleanDepts
+            } else {
+                targetUser.assignedDepartmentIds.ifEmpty { listOf(targetUser.departmentId) }.filter { it.isNotBlank() }
+            }
+            if (scopeCheckDepts.isEmpty() || !scopeCheckDepts.all { it in actor.assignedDepartmentIds }) {
+                return Result.failure(IllegalAccessException("لا يمكنك إسناد أو إدارة رئيس قسم خارج الأقسام المسندة إليك."))
+            }
+        }
+
+        val effectiveDepts = if (newRole == UserRole.STUDENT) emptyList() else cleanDepts
+        val effectiveCanManageHeads = newRole == UserRole.DEAN && canManageDepartmentHeads && actor.isSystemAdmin
+
         val result = userProfileRepository.assignRoleAndDepartments(
             targetUid = targetUser.uid,
             role = newRole,
             verificationStatus = newStatus,
-            assignedDepartmentIds = if (newRole == UserRole.STUDENT) emptyList() else assignedDepartmentIds
+            assignedDepartmentIds = effectiveDepts,
+            canManageDepartmentHeads = effectiveCanManageHeads
         )
         result.onSuccess {
+            val auditDept = effectiveDepts.firstOrNull()
+                ?: targetUser.departmentId.ifBlank { "SYSTEM" }
             auditLogRepository.recordLog(
                 action = "ROLE_ASSIGNED_${newRole.name}",
                 actorUid = actor.uid,
                 actorName = actor.displayName,
-                departmentId = assignedDepartmentIds.firstOrNull() ?: "SYSTEM",
+                departmentId = auditDept,
                 targetType = "USER",
                 targetId = targetUser.uid,
-                summary = "منح ${targetUser.displayName} صلاحية ${newRole.arabicLabel}"
+                summary = "تحديث صلاحية ${targetUser.displayName} إلى ${newRole.arabicLabel}" +
+                    if (effectiveCanManageHeads) " (مع تفويض اعتماد رؤساء الأقسام)" else "",
+                outcome = "SUCCESS",
+                scope = effectiveDepts.joinToString(",")
             )
         }
         return result
@@ -301,6 +340,7 @@ class SaveCourseScheduleUseCase(
         collegeId: String,
         departmentId: String,
         majorId: String,
+        groupId: String = "",
         academicYear: AcademicYear,
         dayOfWeek: WeekdayArabic,
         startTime: String,
@@ -310,6 +350,7 @@ class SaveCourseScheduleUseCase(
         instructorName: String,
         room: String,
         sessionType: SessionType,
+        academicTerm: String = "الفصل الحالي",
         notes: String
     ): Result<String> {
         if (!actor.canManageDepartment(departmentId)) {
@@ -327,8 +368,8 @@ class SaveCourseScheduleUseCase(
         if (cleanStart.length < 3 || cleanEnd.length < 3) {
             return Result.failure(IllegalArgumentException("يرجى تحديد وقت بداية ونهاية الحصة."))
         }
-        if (cleanInstructor.length < 2 || cleanRoom.isEmpty()) {
-            return Result.failure(IllegalArgumentException("يرجى إدخال اسم المحاضر والقاعة الدراسية."))
+        if (cleanRoom.isEmpty()) {
+            return Result.failure(IllegalArgumentException("يرجى إدخال اسم القاعة أو المختبر."))
         }
 
         val isNew = existingId.isNullOrBlank()
@@ -337,6 +378,7 @@ class SaveCourseScheduleUseCase(
             collegeId = collegeId,
             departmentId = departmentId,
             majorId = majorId,
+            groupId = groupId.trim(),
             academicYear = academicYear,
             dayOfWeek = dayOfWeek,
             startTime = cleanStart,
@@ -346,9 +388,11 @@ class SaveCourseScheduleUseCase(
             instructorName = cleanInstructor,
             room = cleanRoom,
             sessionType = sessionType,
+            academicTerm = academicTerm.trim().ifBlank { "الفصل الحالي" },
             notes = notes.trim(),
             active = true,
             createdByUid = actor.uid,
+            updatedByUid = actor.uid,
             updatedAtMillis = System.currentTimeMillis()
         )
         val result = scheduleRepository.saveScheduleEntry(entry, isNew)
@@ -360,7 +404,8 @@ class SaveCourseScheduleUseCase(
                 departmentId = departmentId,
                 targetType = "SCHEDULE",
                 targetId = savedId,
-                summary = "${if (isNew) "إضافة" else "تعديل"} مقرر $cleanCode ($cleanName) يوم ${dayOfWeek.arabicLabel}"
+                summary = "${if (isNew) "إضافة" else "تعديل"} مقرر $cleanCode ($cleanName) يوم ${dayOfWeek.arabicLabel}",
+                scope = "${departmentId}/${majorId}/${groupId}"
             )
         }
         return result
@@ -522,6 +567,7 @@ class SaveAcademicTaskUseCase(
         collegeId: String,
         departmentId: String,
         majorId: String,
+        groupId: String = "",
         academicYear: AcademicYear,
         dueAtMillis: Long,
         points: Int,
@@ -548,7 +594,9 @@ class SaveAcademicTaskUseCase(
             return Result.failure(IllegalArgumentException("يرجى تحديد موعد استحقاق للمهمة."))
         }
         val cleanPoints = points.coerceIn(0, 1000)
+        val cleanGroupId = groupId.trim()
         val isNew = existingId.isNullOrBlank()
+        val audienceKey = AcademicPost.buildAudienceKey(departmentId, majorId, academicYear, cleanGroupId)
         val task = AcademicTask(
             id = existingId.orEmpty(),
             title = cleanTitle,
@@ -560,8 +608,9 @@ class SaveAcademicTaskUseCase(
             collegeId = collegeId.ifBlank { "col_eng" },
             departmentId = departmentId,
             majorId = majorId,
+            groupId = cleanGroupId,
             academicYear = academicYear,
-            audienceKey = AcademicPost.buildAudienceKey(departmentId, majorId, academicYear),
+            audienceKey = audienceKey,
             dueAtMillis = dueAtMillis,
             points = cleanPoints,
             instructorName = instructorName.trim(),
@@ -580,7 +629,8 @@ class SaveAcademicTaskUseCase(
                 departmentId = departmentId,
                 targetType = "TASK",
                 targetId = savedId,
-                summary = "${if (isNew) "إضافة" else "تحديث"} مهمة $cleanTitle ($cleanCourseName)"
+                summary = "${if (isNew) "إضافة" else "تحديث"} مهمة $cleanTitle ($cleanCourseName)",
+                scope = audienceKey
             )
         }
         return res

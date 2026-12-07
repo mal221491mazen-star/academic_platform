@@ -120,7 +120,7 @@ class FirestorePostRepository(
     ): Flow<List<AcademicPost>> {
         val baseFlow = when {
             profile.isSystemAdmin -> observeAllPosts()
-            profile.isDepartmentHead -> {
+            profile.isDepartmentHead || profile.isDean -> {
                 val targetDept = managementDeptId
                     ?.takeIf { it in profile.assignedDepartmentIds }
                     ?: profile.assignedDepartmentIds.firstOrNull().orEmpty()
@@ -211,18 +211,30 @@ class FirestorePostRepository(
 
     override suspend fun seedInitialAnnouncementsIfEmpty(
         creatorUid: String,
-        creatorName: String
+        creatorName: String,
+        departmentId: String?
     ): Result<Unit> = try {
-        val existing = db.collection("posts")
+        val scopedDept = departmentId?.takeIf { it.isNotBlank() }
+        val baseQuery = db.collection("posts")
             .whereEqualTo("category", com.example.domain.model.PostCategory.ANNOUNCEMENT.name)
-            .limit(1)
-            .get()
-            .await()
+        val existing = (if (scopedDept != null) {
+            baseQuery.whereEqualTo("departmentId", scopedDept)
+        } else {
+            baseQuery
+        }).limit(1).get().await()
         if (existing.isEmpty) {
             val uid = creatorUid.ifBlank { requireUserId() }
             val author = creatorName.ifBlank { "رئاسة القسم" }
+            val candidates = DefaultAnnouncementSeed.entries(uid, author).let { all ->
+                if (scopedDept != null) all.filter { it.second.departmentId == scopedDept } else all
+            }
+            if (candidates.isEmpty() && scopedDept != null) {
+                return Result.failure(
+                    IllegalStateException("لا توجد إعلانات نموذجية جاهزة لهذا القسم؛ يمكنك نشر إعلان جديد مباشرة.")
+                )
+            }
             val batch = db.batch()
-            DefaultAnnouncementSeed.entries(uid, author).forEach { (id, post) ->
+            candidates.forEach { (id, post) ->
                 batch.set(db.collection("posts").document(id), PostDto.toCreateMap(post))
             }
             batch.commit().await()

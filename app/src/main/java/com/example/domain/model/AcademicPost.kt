@@ -24,6 +24,7 @@ data class AcademicPost(
     val collegeId: String,
     val departmentId: String,
     val majorId: String,
+    val groupId: String = "",
     val academicYear: AcademicYear,
     val audienceKey: String,
     val dueAtMillis: Long? = null,
@@ -56,11 +57,15 @@ data class AcademicPost(
         fun buildAudienceKey(
             departmentId: String,
             majorId: String,
-            academicYear: AcademicYear
+            academicYear: AcademicYear,
+            groupId: String = ""
         ): String {
             val sb = StringBuilder("dept:$departmentId")
             if (majorId.isNotBlank()) {
                 sb.append("|major:$majorId")
+            }
+            if (groupId.isNotBlank()) {
+                sb.append("|group:$groupId")
             }
             if (academicYear != AcademicYear.ALL) {
                 sb.append("|year:${academicYear.name}")

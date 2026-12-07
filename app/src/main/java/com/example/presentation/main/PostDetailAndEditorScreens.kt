@@ -77,6 +77,7 @@ import com.example.domain.model.Major
 import com.example.domain.model.PostAttachment
 import com.example.domain.model.PostCategory
 import com.example.domain.model.PostStatus
+import com.example.domain.model.StudyGroup
 import com.example.domain.model.UserProfile
 import com.example.presentation.common.ArabicDateTimeFormatter
 import com.example.presentation.common.CategoryBadge
@@ -90,6 +91,7 @@ fun PostDetailScreen(
     profile: UserProfile,
     departments: List<Department>,
     majors: List<Major>,
+    studyGroups: List<StudyGroup> = emptyList(),
     onBack: () -> Unit,
     onEdit: (AcademicPost) -> Unit,
     onChangeStatus: (AcademicPost, PostStatus, Boolean) -> Unit,
@@ -99,6 +101,8 @@ fun PostDetailScreen(
     val context = LocalContext.current
     val deptName = departments.firstOrNull { it.id == post.departmentId }?.nameAr ?: "القسم"
     val majorName = majors.firstOrNull { it.id == post.majorId }?.nameAr ?: "جميع التخصصات"
+    val groupName = studyGroups.firstOrNull { it.id == post.groupId }?.nameAr
+        ?: if (post.groupId.isBlank()) "جميع المجموعات" else post.groupId
     val canManage = profile.canManageDepartment(post.departmentId)
 
     Scaffold(
@@ -163,7 +167,7 @@ fun PostDetailScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "الجمهور المستهدف: $deptName • $majorName • ${post.academicYear.arabicLabel}",
+                            text = "الجمهور المستهدف: $deptName • $majorName • $groupName • ${post.academicYear.arabicLabel}",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
@@ -394,6 +398,8 @@ fun PostEditorScreen(
     profile: UserProfile,
     departments: List<Department>,
     majors: List<Major>,
+    studyGroups: List<StudyGroup> = emptyList(),
+    defaultDepartmentId: String = "",
     isBusy: Boolean,
     onBack: () -> Unit,
     onSave: (
@@ -405,6 +411,7 @@ fun PostEditorScreen(
         collegeId: String,
         departmentId: String,
         majorId: String,
+        groupId: String,
         academicYear: AcademicYear,
         dueAtMillis: Long?,
         courseName: String?,
@@ -428,11 +435,13 @@ fun PostEditorScreen(
     var selectedDeptId by remember {
         mutableStateOf(
             existingPost?.departmentId?.takeIf { it.isNotBlank() }
+                ?: defaultDepartmentId.takeIf { id -> allowedDepartments.any { it.id == id } }
                 ?: allowedDepartments.firstOrNull()?.id
                 ?: profile.departmentId
         )
     }
     var selectedMajorId by remember { mutableStateOf(existingPost?.majorId.orEmpty()) }
+    var selectedGroupId by remember { mutableStateOf(existingPost?.groupId.orEmpty()) }
     var selectedYear by remember { mutableStateOf(existingPost?.academicYear ?: AcademicYear.ALL) }
     var courseName by remember { mutableStateOf(existingPost?.courseName.orEmpty()) }
     var taskInstructions by remember { mutableStateOf(existingPost?.taskInstructions.orEmpty()) }
@@ -493,6 +502,12 @@ fun PostEditorScreen(
     val collegeId = selectedDept?.collegeId ?: profile.collegeId.ifBlank { "col_eng" }
     val deptMajors = remember(majors, selectedDeptId) {
         majors.filter { it.departmentId == selectedDeptId }
+    }
+    val deptGroups = remember(studyGroups, selectedDeptId, selectedMajorId) {
+        studyGroups.filter {
+            it.departmentId == selectedDeptId &&
+                (it.majorId.isBlank() || selectedMajorId.isBlank() || it.majorId == selectedMajorId)
+        }
     }
 
     Scaffold(
@@ -586,6 +601,7 @@ fun PostEditorScreen(
                         onOptionSelected = { id ->
                             selectedDeptId = id
                             selectedMajorId = ""
+                            selectedGroupId = ""
                         },
                         testTag = "editor_dept_dropdown"
                     )
@@ -595,9 +611,22 @@ fun PostEditorScreen(
                     label = "التخصص المستهدف",
                     selectedLabel = deptMajors.firstOrNull { it.id == selectedMajorId }?.nameAr ?: "جميع التخصصات",
                     options = listOf("" to "جميع التخصصات") + deptMajors.map { it.id to it.nameAr },
-                    onOptionSelected = { selectedMajorId = it },
+                    onOptionSelected = {
+                        selectedMajorId = it
+                        selectedGroupId = ""
+                    },
                     testTag = "editor_major_dropdown"
                 )
+
+                if (deptGroups.isNotEmpty()) {
+                    AcademicDropdownField(
+                        label = "المجموعة الدراسية المستهدفة",
+                        selectedLabel = deptGroups.firstOrNull { it.id == selectedGroupId }?.nameAr ?: "جميع المجموعات",
+                        options = listOf("" to "جميع المجموعات") + deptGroups.map { it.id to it.nameAr },
+                        onOptionSelected = { selectedGroupId = it },
+                        testTag = "editor_group_dropdown"
+                    )
+                }
 
                 AcademicDropdownField(
                     label = "السنة الدراسية المستهدفة",
@@ -754,6 +783,7 @@ fun PostEditorScreen(
                                 collegeId,
                                 selectedDeptId,
                                 selectedMajorId,
+                                selectedGroupId,
                                 selectedYear,
                                 if (category == PostCategory.TASK) dueAtMillis else null,
                                 courseName,
@@ -781,6 +811,7 @@ fun PostEditorScreen(
                                 collegeId,
                                 selectedDeptId,
                                 selectedMajorId,
+                                selectedGroupId,
                                 selectedYear,
                                 if (category == PostCategory.TASK) dueAtMillis else null,
                                 courseName,

@@ -9,6 +9,7 @@ import com.example.data.repository.FirestoreCatalogRepository
 import com.example.data.repository.FirestoreNotificationRepository
 import com.example.data.repository.FirestorePostRepository
 import com.example.data.repository.FirestoreRegulationRepository
+import com.example.data.repository.FirestoreRosterAndImportRepository
 import com.example.data.repository.FirestoreScheduleRepository
 import com.example.data.repository.FirestoreTaskRepository
 import com.example.data.repository.FirestoreUserProfileRepository
@@ -18,20 +19,27 @@ import com.example.domain.repository.AuthRepository
 import com.example.domain.repository.NotificationRepository
 import com.example.domain.repository.PostRepository
 import com.example.domain.repository.RegulationRepository
+import com.example.domain.repository.RosterAndImportRepository
 import com.example.domain.repository.ScheduleRepository
 import com.example.domain.repository.TaskRepository
 import com.example.domain.repository.UserProfileRepository
 import com.example.domain.usecase.AssignDepartmentRoleUseCase
 import com.example.domain.usecase.BootstrapAcademicDataUseCase
 import com.example.domain.usecase.ChangePostStatusUseCase
+import com.example.domain.usecase.ClaimStudentRosterUseCase
+import com.example.domain.usecase.CommitScheduleImportWithNotificationUseCase
+import com.example.domain.usecase.CommitStudentRosterImportUseCase
 import com.example.domain.usecase.DeleteAcademicTaskUseCase
 import com.example.domain.usecase.DeleteCourseScheduleUseCase
 import com.example.domain.usecase.DeleteRegulationUseCase
+import com.example.domain.usecase.ReviewAffiliationChangeRequestUseCase
 import com.example.domain.usecase.ReviewStudentEnrollmentUseCase
 import com.example.domain.usecase.SaveAcademicPostUseCase
 import com.example.domain.usecase.SaveAcademicTaskUseCase
 import com.example.domain.usecase.SaveCourseScheduleUseCase
 import com.example.domain.usecase.SaveRegulationUseCase
+import com.example.domain.usecase.SaveStudyGroupUseCase
+import com.example.domain.usecase.SubmitAffiliationChangeRequestUseCase
 import com.example.domain.usecase.SubmitEnrollmentUseCase
 import com.example.domain.usecase.ToggleTaskCompletionUseCase
 import com.google.firebase.firestore.FirebaseFirestore
@@ -85,6 +93,10 @@ class AppContainer(context: Context) {
         FirestoreTaskRepository(db = firestore)
     }
 
+    val rosterAndImportRepository: RosterAndImportRepository by lazy {
+        FirestoreRosterAndImportRepository(db = firestore)
+    }
+
     val submitEnrollmentUseCase: SubmitEnrollmentUseCase by lazy {
         SubmitEnrollmentUseCase(userProfileRepository)
     }
@@ -131,6 +143,36 @@ class AppContainer(context: Context) {
 
     val toggleTaskCompletionUseCase: ToggleTaskCompletionUseCase by lazy {
         ToggleTaskCompletionUseCase(taskRepository)
+    }
+
+    val saveStudyGroupUseCase: SaveStudyGroupUseCase by lazy {
+        SaveStudyGroupUseCase(catalogRepository, auditLogRepository)
+    }
+
+    val claimStudentRosterUseCase: ClaimStudentRosterUseCase by lazy {
+        ClaimStudentRosterUseCase(rosterAndImportRepository)
+    }
+
+    val commitStudentRosterImportUseCase: CommitStudentRosterImportUseCase by lazy {
+        CommitStudentRosterImportUseCase(rosterAndImportRepository, auditLogRepository)
+    }
+
+    val commitScheduleImportWithNotificationUseCase: CommitScheduleImportWithNotificationUseCase by lazy {
+        CommitScheduleImportWithNotificationUseCase(
+            scheduleRepository = scheduleRepository,
+            rosterRepository = rosterAndImportRepository,
+            postRepository = postRepository,
+            notificationRepository = notificationRepository,
+            auditLogRepository = auditLogRepository
+        )
+    }
+
+    val submitAffiliationChangeRequestUseCase: SubmitAffiliationChangeRequestUseCase by lazy {
+        SubmitAffiliationChangeRequestUseCase(rosterAndImportRepository)
+    }
+
+    val reviewAffiliationChangeRequestUseCase: ReviewAffiliationChangeRequestUseCase by lazy {
+        ReviewAffiliationChangeRequestUseCase(rosterAndImportRepository, auditLogRepository)
     }
 
     val bootstrapAcademicDataUseCase: BootstrapAcademicDataUseCase by lazy {

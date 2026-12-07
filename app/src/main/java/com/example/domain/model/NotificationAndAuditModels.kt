@@ -7,6 +7,7 @@ data class TargetedNotification(
     val body: String,
     val category: PostCategory,
     val departmentId: String,
+    val groupId: String = "",
     val audienceKey: String,
     val createdByUid: String,
     val createdAtMillis: Long,
@@ -22,5 +23,7 @@ data class AuditLogEntry(
     val targetType: String,
     val targetId: String,
     val summary: String,
+    val outcome: String = "SUCCESS",
+    val scope: String = "",
     val createdAtMillis: Long
 )

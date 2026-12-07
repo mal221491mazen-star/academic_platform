@@ -24,6 +24,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isOptionalId(id) {
+      return id is string && (id == '' || isValidId(id));
+    }
+
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
@@ -67,10 +71,10 @@ service cloud.firestore {
       return get(staffRoleDocPath()).data;
     }
 
-    function hasDeptHeadClaim(deptId) {
+    function hasStaffClaimForDept(expectedRole, deptId) {
       return isSignedIn() &&
              'role' in request.auth.token &&
-             request.auth.token.role == 'DEPARTMENT_HEAD' &&
+             request.auth.token.role == expectedRole &&
              'assignedDepartmentIds' in request.auth.token &&
              request.auth.token.assignedDepartmentIds is list &&
              (deptId in request.auth.token.assignedDepartmentIds);
@@ -80,7 +84,7 @@ service cloud.firestore {
     function isDeptHeadForDept(deptId) {
       return isSignedIn() &&
              isValidId(deptId) && (
-               hasDeptHeadClaim(deptId) ||
+               hasStaffClaimForDept('DEPARTMENT_HEAD', deptId) ||
                (hasStaffRoleDoc() &&
                 staffRoleData().active == true &&
                 staffRoleData().role == 'DEPARTMENT_HEAD' &&
@@ -88,13 +92,59 @@ service cloud.firestore {
              );
     }
 
+    // Dean authority comes ONLY from trusted /staff_roles/{uid} or server custom claims
+    function isDeanForDept(deptId) {
+      return isSignedIn() &&
+             isValidId(deptId) && (
+               hasStaffClaimForDept('DEAN', deptId) ||
+               (hasStaffRoleDoc() &&
+                staffRoleData().active == true &&
+                staffRoleData().role == 'DEAN' &&
+                (deptId in staffRoleData().assignedDepartmentIds))
+             );
+    }
+
+    function isAuthorizedDeanActor() {
+      return isSignedIn() && (
+        ('role' in request.auth.token &&
+         request.auth.token.role == 'DEAN' &&
+         'canManageDepartmentHeads' in request.auth.token &&
+         request.auth.token.canManageDepartmentHeads == true &&
+         'assignedDepartmentIds' in request.auth.token &&
+         request.auth.token.assignedDepartmentIds is list) ||
+        (hasStaffRoleDoc() &&
+         staffRoleData().active == true &&
+         staffRoleData().role == 'DEAN' &&
+         'canManageDepartmentHeads' in staffRoleData() &&
+         staffRoleData().canManageDepartmentHeads == true)
+      );
+    }
+
+    function deanAssignedDepts() {
+      return ('role' in request.auth.token &&
+              request.auth.token.role == 'DEAN' &&
+              'assignedDepartmentIds' in request.auth.token &&
+              request.auth.token.assignedDepartmentIds is list)
+             ? request.auth.token.assignedDepartmentIds
+             : staffRoleData().assignedDepartmentIds;
+    }
+
+    function canManageDeptHeadsForDept(deptId) {
+      return isSystemAdmin() ||
+             (isAuthorizedDeanActor() && isValidId(deptId) && (deptId in deanAssignedDepts()));
+    }
+
+    function canViewDept(deptId) {
+      return isSystemAdmin() || isDeptHeadForDept(deptId) || isDeanForDept(deptId);
+    }
+
     function isApprovedStaff() {
       return isSystemAdmin() ||
              (isSignedIn() && (
-               ('role' in request.auth.token && request.auth.token.role == 'DEPARTMENT_HEAD') ||
+               ('role' in request.auth.token && request.auth.token.role in ['DEPARTMENT_HEAD', 'DEAN']) ||
                (hasStaffRoleDoc() &&
                 staffRoleData().active == true &&
-                staffRoleData().role == 'DEPARTMENT_HEAD')
+                staffRoleData().role in ['DEPARTMENT_HEAD', 'DEAN'])
              ));
     }
 
@@ -110,6 +160,12 @@ service cloud.firestore {
       return get(userDocPath()).data;
     }
 
+    function userGroupId() {
+      return ('groupId' in currentUserData() && currentUserData().groupId is string)
+             ? currentUserData().groupId
+             : '';
+    }
+
     function isApprovedMember() {
       return isSignedIn() &&
              hasUserDoc() &&
@@ -117,18 +173,24 @@ service cloud.firestore {
              isValidId(currentUserData().departmentId);
     }
 
+    // 8 audience combinations <= Firestore `in` limit of 10
     function studentAudienceKeys() {
       return [
         'dept:' + currentUserData().departmentId,
-        'dept:' + currentUserData().departmentId + '|major:' + currentUserData().majorId,
         'dept:' + currentUserData().departmentId + '|year:' + currentUserData().academicYear,
-        'dept:' + currentUserData().departmentId + '|major:' + currentUserData().majorId + '|year:' + currentUserData().academicYear
+        'dept:' + currentUserData().departmentId + '|major:' + currentUserData().majorId,
+        'dept:' + currentUserData().departmentId + '|major:' + currentUserData().majorId + '|year:' + currentUserData().academicYear,
+        'dept:' + currentUserData().departmentId + '|group:' + userGroupId(),
+        'dept:' + currentUserData().departmentId + '|group:' + userGroupId() + '|year:' + currentUserData().academicYear,
+        'dept:' + currentUserData().departmentId + '|major:' + currentUserData().majorId + '|group:' + userGroupId(),
+        'dept:' + currentUserData().departmentId + '|major:' + currentUserData().majorId + '|group:' + userGroupId() + '|year:' + currentUserData().academicYear
       ];
     }
 
-    function expectedAudienceKey(departmentId, majorId, academicYear) {
+    function expectedAudienceKey(departmentId, majorId, groupId, academicYear) {
       return 'dept:' + departmentId +
              (majorId != '' ? ('|major:' + majorId) : '') +
+             (groupId != '' ? ('|group:' + groupId) : '') +
              (academicYear != 'ALL' ? ('|year:' + academicYear) : '');
     }
 
@@ -145,7 +207,7 @@ service cloud.firestore {
     }
 
     function isValidRole(role) {
-      return role in ['STUDENT', 'DEPARTMENT_HEAD', 'SYSTEM_ADMIN'];
+      return role in ['STUDENT', 'DEPARTMENT_HEAD', 'DEAN', 'SYSTEM_ADMIN'];
     }
 
     function isValidVerificationStatus(status) {
@@ -173,7 +235,7 @@ service cloud.firestore {
     }
 
     function isValidAuditTargetType(t) {
-      return t in ['POST', 'USER', 'SCHEDULE', 'REGULATION', 'TASK', 'DEPARTMENT', 'MAJOR', 'SYSTEM'];
+      return t in ['POST', 'USER', 'SCHEDULE', 'REGULATION', 'TASK', 'DEPARTMENT', 'MAJOR', 'GROUP', 'ROSTER', 'NOTIFICATION', 'SYSTEM'];
     }
 
     function isValidUrlOrRef(ref) {
@@ -238,10 +300,24 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidStudyGroup(data) {
+      return isValidId(data.collegeId) &&
+             isValidId(data.departmentId) &&
+             isOptionalId(data.majorId) &&
+             data.nameAr is string && data.nameAr.size() >= 1 && data.nameAr.size() <= 80 &&
+             (!('code' in data) || (data.code is string && data.code.size() <= 20)) &&
+             data.active is bool &&
+             data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     function isValidStaffRole(data) {
       return isValidId(data.uid) &&
-             data.role == 'DEPARTMENT_HEAD' &&
+             data.role in ['DEPARTMENT_HEAD', 'DEAN'] &&
              data.active is bool &&
+             (!('canManageDepartmentHeads' in data) || data.canManageDepartmentHeads is bool) &&
+             (data.role == 'DEAN' || !('canManageDepartmentHeads' in data) || data.canManageDepartmentHeads == false) &&
              data.assignedDepartmentIds is list &&
              data.assignedDepartmentIds.size() >= 1 &&
              data.assignedDepartmentIds.size() <= 20 &&
@@ -259,9 +335,12 @@ service cloud.firestore {
              data.collegeId is string && data.collegeId.size() <= 128 &&
              data.departmentId is string && data.departmentId.size() <= 128 &&
              data.majorId is string && data.majorId.size() <= 128 &&
+             (!('groupId' in data) || (data.groupId is string && data.groupId.size() <= 128)) &&
              isValidAcademicYear(data.academicYear) &&
              data.assignedDepartmentIds is list && data.assignedDepartmentIds.size() <= 20 &&
              (data.assignedDepartmentIds.size() == 0 || data.assignedDepartmentIds[0] is string) &&
+             (!('canManageDepartmentHeads' in data) || data.canManageDepartmentHeads is bool) &&
+             (!('rosterBound' in data) || data.rosterBound is bool) &&
              data.notificationsEnabled is bool &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -277,6 +356,7 @@ service cloud.firestore {
     }
 
     function isValidPost(data) {
+      let grp = ('groupId' in data) ? data.groupId : '';
       return data.title is string && data.title.size() >= 3 && data.title.size() <= 180 &&
              data.content is string && data.content.size() >= 5 && data.content.size() <= 8000 &&
              isValidPostCategory(data.category) &&
@@ -284,8 +364,9 @@ service cloud.firestore {
              isValidId(data.collegeId) &&
              isValidId(data.departmentId) &&
              data.majorId is string && data.majorId.size() <= 128 &&
+             (!('groupId' in data) || (data.groupId is string && data.groupId.size() <= 128)) &&
              isValidAcademicYear(data.academicYear) &&
-             data.audienceKey == expectedAudienceKey(data.departmentId, data.majorId, data.academicYear) &&
+             data.audienceKey == expectedAudienceKey(data.departmentId, data.majorId, grp, data.academicYear) &&
              (!('dueAtMillis' in data) || (data.dueAtMillis is int && data.dueAtMillis >= 0)) &&
              (!('courseName' in data) || (data.courseName is string && data.courseName.size() <= 120)) &&
              (!('taskInstructions' in data) || (data.taskInstructions is string && data.taskInstructions.size() <= 3000)) &&
@@ -310,6 +391,7 @@ service cloud.firestore {
              data.body is string && data.body.size() >= 1 && data.body.size() <= 400 &&
              isValidPostCategory(data.category) &&
              isValidId(data.departmentId) &&
+             (!('groupId' in data) || (data.groupId is string && data.groupId.size() <= 128)) &&
              data.audienceKey is string && data.audienceKey.size() >= 5 && data.audienceKey.size() <= 300 &&
              isValidId(data.createdByUid) &&
              data.createdAt is timestamp && data.createdAt <= request.time;
@@ -323,6 +405,8 @@ service cloud.firestore {
              isValidAuditTargetType(data.targetType) &&
              isValidId(data.targetId) &&
              data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 400 &&
+             (!('outcome' in data) || (data.outcome is string && data.outcome.size() <= 40)) &&
+             (!('scope' in data) || (data.scope is string && data.scope.size() <= 160)) &&
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
@@ -330,15 +414,19 @@ service cloud.firestore {
       return isValidId(data.collegeId) &&
              isValidId(data.departmentId) &&
              data.majorId is string && data.majorId.size() <= 128 &&
+             (!('groupId' in data) || (data.groupId is string && data.groupId.size() <= 128)) &&
              isValidAcademicYear(data.academicYear) &&
              isValidWeekday(data.dayOfWeek) &&
              data.startTime is string && data.startTime.size() >= 3 && data.startTime.size() <= 20 &&
              data.endTime is string && data.endTime.size() >= 3 && data.endTime.size() <= 20 &&
              data.courseCode is string && data.courseCode.size() >= 1 && data.courseCode.size() <= 30 &&
              data.courseName is string && data.courseName.size() >= 2 && data.courseName.size() <= 150 &&
-             data.instructorName is string && data.instructorName.size() >= 2 && data.instructorName.size() <= 120 &&
+             data.instructorName is string && data.instructorName.size() <= 120 &&
              data.room is string && data.room.size() >= 1 && data.room.size() <= 80 &&
              isValidSessionType(data.sessionType) &&
+             (!('academicTerm' in data) || (data.academicTerm is string && data.academicTerm.size() <= 80)) &&
+             (!('importBatchId' in data) || (data.importBatchId is string && data.importBatchId.size() <= 128)) &&
+             (!('updatedByUid' in data) || (data.updatedByUid is string && data.updatedByUid.size() <= 128)) &&
              data.notes is string && data.notes.size() <= 500 &&
              data.active is bool &&
              isValidId(data.createdByUid) &&
@@ -373,6 +461,7 @@ service cloud.firestore {
     }
 
     function isValidAcademicTask(data) {
+      let grp = ('groupId' in data) ? data.groupId : '';
       return data.title is string && data.title.size() >= 3 && data.title.size() <= 180 &&
              data.description is string && data.description.size() >= 5 && data.description.size() <= 4000 &&
              data.courseCode is string && data.courseCode.size() <= 30 &&
@@ -382,8 +471,9 @@ service cloud.firestore {
              isValidId(data.collegeId) &&
              isValidId(data.departmentId) &&
              data.majorId is string && data.majorId.size() <= 128 &&
+             (!('groupId' in data) || (data.groupId is string && data.groupId.size() <= 128)) &&
              isValidAcademicYear(data.academicYear) &&
-             data.audienceKey == expectedAudienceKey(data.departmentId, data.majorId, data.academicYear) &&
+             data.audienceKey == expectedAudienceKey(data.departmentId, data.majorId, grp, data.academicYear) &&
              data.dueAtMillis is int && data.dueAtMillis >= 0 &&
              data.points is int && data.points >= 0 && data.points <= 1000 &&
              data.instructorName is string && data.instructorName.size() <= 120 &&
@@ -395,6 +485,101 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidStudentRosterEntry(data, rosterId) {
+      return data.studentNumber == rosterId &&
+             isValidId(rosterId) &&
+             data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+             isValidId(data.collegeId) &&
+             isValidId(data.departmentId) &&
+             isValidId(data.majorId) &&
+             isValidId(data.groupId) &&
+             isValidAcademicYear(data.academicYear) && data.academicYear != 'ALL' &&
+             data.universityEmail is string && data.universityEmail.size() <= 200 &&
+             data.activationCodeSha256 is string && data.activationCodeSha256.size() <= 128 &&
+             data.boundUid is string && data.boundUid.size() <= 128 &&
+             data.verificationMethod in ['NONE', 'EMAIL_MATCH', 'ACTIVATION_CODE', 'ADMIN_MANUAL'] &&
+             (!('lastClaimTicketHash' in data) || (data.lastClaimTicketHash is string && data.lastClaimTicketHash.size() <= 128)) &&
+             data.importBatchId is string && data.importBatchId.size() <= 128 &&
+             data.active is bool &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidActivationTicket(data) {
+      return isValidId(data.studentNumber) &&
+             isValidId(data.collegeId) &&
+             isValidId(data.departmentId) &&
+             isValidId(data.majorId) &&
+             isValidId(data.groupId) &&
+             isValidAcademicYear(data.academicYear) && data.academicYear != 'ALL' &&
+             data.used is bool &&
+             data.boundUid is string && data.boundUid.size() <= 128 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAffiliationChangeRequest(data) {
+      return isValidId(data.uid) &&
+             data.studentName is string && data.studentName.size() >= 2 && data.studentName.size() <= 100 &&
+             data.currentStudentNumber is string && data.currentStudentNumber.size() <= 30 &&
+             data.currentDepartmentId is string && data.currentDepartmentId.size() <= 128 &&
+             data.requestedStudentNumber is string && data.requestedStudentNumber.size() >= 3 && data.requestedStudentNumber.size() <= 30 &&
+             isValidId(data.requestedCollegeId) &&
+             isValidId(data.requestedDepartmentId) &&
+             isValidId(data.requestedMajorId) &&
+             isOptionalId(data.requestedGroupId) &&
+             isValidAcademicYear(data.requestedAcademicYear) && data.requestedAcademicYear != 'ALL' &&
+             data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 500 &&
+             data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+             data.reviewedByUid is string && data.reviewedByUid.size() <= 128 &&
+             data.reviewNote is string && data.reviewNote.size() <= 400 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidImportBatch(data) {
+      return data.importType in ['STUDENT_ROSTER', 'COURSE_SCHEDULE'] &&
+             isValidId(data.departmentId) &&
+             data.fileName is string && data.fileName.size() >= 3 && data.fileName.size() <= 180 &&
+             data.totalRows is int && data.totalRows >= 0 && data.totalRows <= 5000 &&
+             data.createdCount is int && data.createdCount >= 0 &&
+             data.updatedCount is int && data.updatedCount >= 0 &&
+             data.skippedCount is int && data.skippedCount >= 0 &&
+             data.failedCount is int && data.failedCount >= 0 &&
+             data.partialFailureSummary is string && data.partialFailureSummary.size() <= 600 &&
+             isValidId(data.uploadedByUid) &&
+             data.uploadedByName is string && data.uploadedByName.size() >= 1 && data.uploadedByName.size() <= 100 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidNotificationDispatchLog(data) {
+      return isValidId(data.notificationId) &&
+             isValidId(data.postId) &&
+             isValidId(data.departmentId) &&
+             isOptionalId(data.groupId) &&
+             data.audienceKey is string && data.audienceKey.size() >= 5 && data.audienceKey.size() <= 300 &&
+             data.targetedCount is int && data.targetedCount >= 0 &&
+             data.successCount is int && data.successCount >= 0 &&
+             data.failureCount is int && data.failureCount >= 0 &&
+             data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 400 &&
+             isValidId(data.dispatchedByUid) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function atomicRosterClaimValid(profileData) {
+      let rosterPath = /databases/$(database)/documents/student_roster/$(profileData.studentNumber);
+      return isValidId(profileData.studentNumber) &&
+             profileData.role == 'STUDENT' &&
+             profileData.verificationStatus == 'APPROVED' &&
+             'rosterBound' in profileData &&
+             profileData.rosterBound == true &&
+             profileData.assignedDepartmentIds.size() == 0 &&
+             getAfter(rosterPath).data.boundUid == request.auth.uid &&
+             getAfter(rosterPath).data.departmentId == profileData.departmentId &&
+             getAfter(rosterPath).data.collegeId == profileData.collegeId &&
+             getAfter(rosterPath).data.majorId == profileData.majorId &&
+             getAfter(rosterPath).data.groupId == profileData.groupId &&
+             getAfter(rosterPath).data.academicYear == profileData.academicYear;
+    }
+
     // --- COLLECTIONS ---
 
     // Server-managed administrator registry: clients can never read or write directly.
@@ -403,19 +588,39 @@ service cloud.firestore {
     }
 
     // Authoritative staff role assignments separated from /users profile documents.
-    // Client-side creation is allowed ONLY by verified System Admin, and ONLY for DEPARTMENT_HEAD.
-    // SYSTEM_ADMIN promotions require trusted server /admins/{uid} or Auth custom claims.
+    // SYSTEM_ADMIN may assign DEPARTMENT_HEAD or DEAN.
+    // Authorized DEAN (with canManageDepartmentHeads == true) may assign/approve DEPARTMENT_HEAD
+    // strictly inside their own assignedDepartmentIds and never themselves or SYSTEM_ADMIN/DEAN.
     match /staff_roles/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isSystemAdmin());
-      allow list: if isSystemAdmin();
-      allow create, update: if isSystemAdmin() &&
-                               isValidId(userId) &&
+      allow get: if isSignedIn() && isValidId(userId) && (
+        isOwner(userId) ||
+        isSystemAdmin() ||
+        (isAuthorizedDeanActor() && existing().role == 'DEPARTMENT_HEAD')
+      );
+      allow list: if isSystemAdmin() || isAuthorizedDeanActor();
+      allow create, update: if isSignedIn() && isValidId(userId) &&
                                incoming().keys().hasAll(['uid', 'role', 'assignedDepartmentIds', 'active', 'assignedByUid', 'updatedAt']) &&
-                               incoming().keys().hasOnly(['uid', 'role', 'assignedDepartmentIds', 'active', 'assignedByUid', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['uid', 'role', 'assignedDepartmentIds', 'canManageDepartmentHeads', 'active', 'assignedByUid', 'updatedAt']) &&
                                incoming().uid == userId &&
                                incoming().assignedByUid == request.auth.uid &&
-                               isValidStaffRole(incoming());
-      allow delete: if isSystemAdmin() && isValidId(userId);
+                               isValidStaffRole(incoming()) && (
+                                 isSystemAdmin() ||
+                                 (isAuthorizedDeanActor() &&
+                                  userId != request.auth.uid &&
+                                  !exists(/databases/$(database)/documents/admins/$(userId)) &&
+                                  (!exists(/databases/$(database)/documents/staff_roles/$(userId)) ||
+                                   get(/databases/$(database)/documents/staff_roles/$(userId)).data.role == 'DEPARTMENT_HEAD') &&
+                                  incoming().role == 'DEPARTMENT_HEAD' &&
+                                  (!('canManageDepartmentHeads' in incoming()) || incoming().canManageDepartmentHeads == false) &&
+                                  incoming().assignedDepartmentIds.hasOnly(deanAssignedDepts()))
+                               );
+      allow delete: if isValidId(userId) && (
+        isSystemAdmin() ||
+        (isAuthorizedDeanActor() &&
+         userId != request.auth.uid &&
+         existing().role == 'DEPARTMENT_HEAD' &&
+         existing().assignedDepartmentIds.hasOnly(deanAssignedDepts()))
+      );
     }
 
     match /colleges/{collegeId} {
@@ -432,8 +637,8 @@ service cloud.firestore {
     }
 
     match /departments/{departmentId} {
-      allow get: if isSignedIn() && isValidId(departmentId) && (existing().active == true || isSystemAdmin());
-      allow list: if isSignedIn() && (resource.data.active == true || isSystemAdmin());
+      allow get: if isSignedIn() && isValidId(departmentId) && (existing().active == true || isSystemAdmin() || isDeanForDept(departmentId));
+      allow list: if isSignedIn() && (resource.data.active == true || isSystemAdmin() || isApprovedStaff());
       allow create: if isSystemAdmin() && isValidId(departmentId) &&
                        incoming().keys().hasAll(['collegeId', 'nameAr', 'code', 'active', 'sortOrder', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['collegeId', 'nameAr', 'nameEn', 'code', 'active', 'sortOrder', 'createdAt', 'updatedAt']) &&
@@ -445,69 +650,108 @@ service cloud.firestore {
     }
 
     match /majors/{majorId} {
-      allow get: if isSignedIn() && isValidId(majorId) && (existing().active == true || isSystemAdmin());
-      allow list: if isSignedIn() && (resource.data.active == true || isSystemAdmin());
-      allow create: if isSystemAdmin() && isValidId(majorId) &&
+      allow get: if isSignedIn() && isValidId(majorId) && (existing().active == true || isSystemAdmin() || isDeptHeadForDept(existing().departmentId) || isDeanForDept(existing().departmentId));
+      allow list: if isSignedIn() && (resource.data.active == true || isSystemAdmin() || isApprovedStaff());
+      allow create: if isValidId(majorId) &&
                        incoming().keys().hasAll(['collegeId', 'departmentId', 'nameAr', 'active', 'sortOrder', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['collegeId', 'departmentId', 'nameAr', 'nameEn', 'active', 'sortOrder', 'createdAt', 'updatedAt']) &&
-                       isValidMajor(incoming());
-      allow update: if isSystemAdmin() && isValidId(majorId) &&
+                       isValidMajor(incoming()) &&
+                       (isSystemAdmin() || isDeptHeadForDept(incoming().departmentId));
+      allow update: if isValidId(majorId) &&
                        incoming().createdAt == existing().createdAt &&
-                       isValidMajor(incoming());
+                       incoming().departmentId == existing().departmentId &&
+                       isValidMajor(incoming()) &&
+                       (isSystemAdmin() || isDeptHeadForDept(existing().departmentId));
       allow delete: if isSystemAdmin() && isValidId(majorId);
+    }
+
+    match /study_groups/{groupId} {
+      allow get: if isSignedIn() && isValidId(groupId) && (existing().active == true || isSystemAdmin() || isDeptHeadForDept(existing().departmentId) || isDeanForDept(existing().departmentId));
+      allow list: if isSignedIn() && (resource.data.active == true || isSystemAdmin() || isApprovedStaff());
+      allow create: if isValidId(groupId) &&
+                       incoming().keys().hasAll(['collegeId', 'departmentId', 'majorId', 'nameAr', 'active', 'sortOrder', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['collegeId', 'departmentId', 'majorId', 'nameAr', 'code', 'active', 'sortOrder', 'createdAt', 'updatedAt']) &&
+                       isValidStudyGroup(incoming()) &&
+                       (isSystemAdmin() || isDeptHeadForDept(incoming().departmentId));
+      allow update: if isValidId(groupId) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().departmentId == existing().departmentId &&
+                       isValidStudyGroup(incoming()) &&
+                       (isSystemAdmin() || isDeptHeadForDept(existing().departmentId));
+      allow delete: if isValidId(groupId) && (isSystemAdmin() || isDeptHeadForDept(existing().departmentId));
     }
 
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (
         isOwner(userId) ||
         isSystemAdmin() ||
-        isDeptHeadForDept(existing().departmentId)
+        isDeptHeadForDept(existing().departmentId) ||
+        isDeanForDept(existing().departmentId)
       );
 
       allow list: if isSignedIn() && (
         resource.data.uid == request.auth.uid ||
         isSystemAdmin() ||
-        isDeptHeadForDept(resource.data.departmentId)
+        isDeptHeadForDept(resource.data.departmentId) ||
+        isDeanForDept(resource.data.departmentId)
       );
 
-      // Client self-registration ALWAYS starts strictly as STUDENT + PENDING with no assigned departments.
-      // Admin/staff privileges can never be self-assigned through /users/{userId}.
+      // Client self-registration starts strictly as STUDENT + PENDING (unless atomically binding a verified roster claim).
       allow create: if isSignedIn() && isValidId(userId) && isOwner(userId) &&
                        incoming().keys().hasAll(['uid', 'displayName', 'studentNumber', 'role', 'verificationStatus', 'collegeId', 'departmentId', 'majorId', 'academicYear', 'assignedDepartmentIds', 'notificationsEnabled', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['uid', 'displayName', 'studentNumber', 'role', 'verificationStatus', 'collegeId', 'departmentId', 'majorId', 'academicYear', 'assignedDepartmentIds', 'notificationsEnabled', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'displayName', 'studentNumber', 'role', 'verificationStatus', 'collegeId', 'departmentId', 'majorId', 'groupId', 'academicYear', 'assignedDepartmentIds', 'canManageDepartmentHeads', 'rosterBound', 'notificationsEnabled', 'createdAt', 'updatedAt']) &&
                        incoming().uid == request.auth.uid &&
                        isValidUserProfile(incoming()) &&
                        incoming().role == 'STUDENT' &&
-                       incoming().verificationStatus == 'PENDING' &&
-                       incoming().assignedDepartmentIds.size() == 0;
+                       incoming().assignedDepartmentIds.size() == 0 &&
+                       (!('canManageDepartmentHeads' in incoming()) || incoming().canManageDepartmentHeads == false) && (
+                         (incoming().verificationStatus == 'PENDING' && (!('rosterBound' in incoming()) || incoming().rosterBound == false)) ||
+                         atomicRosterClaimValid(incoming())
+                       );
 
       allow update: if isSignedIn() && isValidId(userId) &&
                        isValidUserProfile(incoming()) &&
                        incoming().uid == existing().uid &&
                        incoming().createdAt == existing().createdAt && (
-                         // Tier 1: Trusted System Admin can manage display role projection (STUDENT / DEPARTMENT_HEAD only via client), verification, and assignments
+                         // Tier 1: Trusted System Admin can manage display role projection (STUDENT / DEPARTMENT_HEAD / DEAN) & affiliation
                          (isSystemAdmin() &&
+                          incoming().role in ['STUDENT', 'DEPARTMENT_HEAD', 'DEAN'] &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['role', 'verificationStatus', 'assignedDepartmentIds', 'canManageDepartmentHeads', 'displayName', 'studentNumber', 'collegeId', 'departmentId', 'majorId', 'groupId', 'academicYear', 'rosterBound', 'notificationsEnabled', 'updatedAt'])) ||
+                         // Tier 2a: Authorized Dean approving/managing a Department Head projection within their assigned department(s)
+                         (isAuthorizedDeanActor() &&
+                          userId != request.auth.uid &&
+                          !exists(/databases/$(database)/documents/admins/$(userId)) &&
+                          existing().role in ['STUDENT', 'DEPARTMENT_HEAD'] &&
                           incoming().role in ['STUDENT', 'DEPARTMENT_HEAD'] &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['role', 'verificationStatus', 'assignedDepartmentIds', 'displayName', 'studentNumber', 'collegeId', 'departmentId', 'majorId', 'academicYear', 'notificationsEnabled', 'updatedAt'])) ||
-                         // Tier 2: Trusted Department Head can approve/reject/suspend students in their assigned department only
+                          (!('canManageDepartmentHeads' in incoming()) || incoming().canManageDepartmentHeads == false) &&
+                          incoming().assignedDepartmentIds.hasOnly(deanAssignedDepts()) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['role', 'verificationStatus', 'assignedDepartmentIds', 'updatedAt'])) ||
+                         // Tier 2b: Trusted Department Head can approve/reject/suspend students or apply approved affiliation change within their dept
                          (isDeptHeadForDept(existing().departmentId) &&
                           !exists(/databases/$(database)/documents/admins/$(userId)) &&
                           !exists(/databases/$(database)/documents/staff_roles/$(userId)) &&
                           existing().role == 'STUDENT' &&
                           incoming().role == existing().role &&
                           incoming().assignedDepartmentIds == existing().assignedDepartmentIds &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus', 'updatedAt'])) ||
-                         // Tier 3: Profile owner updates academic info (resets verificationStatus to PENDING if affiliation changes)
+                          incoming().departmentId == existing().departmentId &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus', 'studentNumber', 'majorId', 'groupId', 'academicYear', 'rosterBound', 'updatedAt'])) ||
+                         // Tier 3: Profile owner updates:
+                         //   - Verified or roster-bound student CANNOT mutate studentNumber/affiliation/role directly!
+                         //   - Unverified non-bound user may resubmit affiliation (resetting PENDING) or bind atomically via roster claim.
                          (isOwner(userId) &&
                           incoming().role == existing().role &&
                           incoming().assignedDepartmentIds == existing().assignedDepartmentIds &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'studentNumber', 'collegeId', 'departmentId', 'majorId', 'academicYear', 'verificationStatus', 'notificationsEnabled', 'updatedAt']) &&
-                          (incoming().verificationStatus == existing().verificationStatus || incoming().verificationStatus == 'PENDING') &&
-                          ((incoming().collegeId == existing().collegeId &&
-                            incoming().departmentId == existing().departmentId &&
-                            incoming().majorId == existing().majorId &&
-                            incoming().academicYear == existing().academicYear) ||
-                           incoming().verificationStatus == 'PENDING'))
+                          (!('canManageDepartmentHeads' in incoming()) || incoming().canManageDepartmentHeads == false) && (
+                            (atomicRosterClaimValid(incoming()) &&
+                             (!('rosterBound' in existing()) || existing().rosterBound == false) &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'studentNumber', 'collegeId', 'departmentId', 'majorId', 'groupId', 'academicYear', 'verificationStatus', 'rosterBound', 'notificationsEnabled', 'updatedAt'])) ||
+                            ((existing().verificationStatus == 'APPROVED' || ('rosterBound' in existing() && existing().rosterBound == true)) &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'notificationsEnabled', 'updatedAt'])) ||
+                            (existing().verificationStatus in ['PENDING', 'REJECTED'] &&
+                             (!('rosterBound' in existing()) || existing().rosterBound == false) &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'studentNumber', 'collegeId', 'departmentId', 'majorId', 'groupId', 'academicYear', 'verificationStatus', 'notificationsEnabled', 'updatedAt']) &&
+                             incoming().verificationStatus == 'PENDING')
+                          ))
                        );
 
       allow delete: if isSystemAdmin() && isValidId(userId);
@@ -543,18 +787,159 @@ service cloud.firestore {
       }
     }
 
-    match /posts/{postId} {
-      allow get: if isSignedIn() && isValidId(postId) && (
+    // Student Roster imported from Excel/CSV.
+    // Zero PII probing: students can NEVER list, and can only `get` if already bound to them OR if their verified Google email matches.
+    match /student_roster/{studentNumber} {
+      allow get: if isSignedIn() && isValidId(studentNumber) && (
         isSystemAdmin() ||
         isDeptHeadForDept(existing().departmentId) ||
+        isDeanForDept(existing().departmentId) ||
+        existing().boundUid == request.auth.uid ||
+        (existing().boundUid == '' &&
+         existing().active == true &&
+         'email_verified' in request.auth.token &&
+         request.auth.token.email_verified == true &&
+         existing().universityEmail != '' &&
+         existing().universityEmail == request.auth.token.email)
+      );
+
+      allow list: if isSignedIn() && (
+        isSystemAdmin() ||
+        isDeptHeadForDept(resource.data.departmentId) ||
+        isDeanForDept(resource.data.departmentId)
+      );
+
+      allow create: if isSignedIn() && isValidId(studentNumber) &&
+                       incoming().keys().hasAll(['studentNumber', 'fullName', 'collegeId', 'departmentId', 'majorId', 'groupId', 'academicYear', 'universityEmail', 'activationCodeSha256', 'boundUid', 'verificationMethod', 'importBatchId', 'active', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['studentNumber', 'fullName', 'collegeId', 'departmentId', 'majorId', 'groupId', 'academicYear', 'universityEmail', 'activationCodeSha256', 'boundUid', 'verificationMethod', 'importBatchId', 'active', 'updatedAt']) &&
+                       isValidStudentRosterEntry(incoming(), studentNumber) &&
+                       (isSystemAdmin() || isDeptHeadForDept(incoming().departmentId));
+
+      allow update: if isSignedIn() && isValidId(studentNumber) &&
+                       isValidStudentRosterEntry(incoming(), studentNumber) && (
+                         // Staff update: cannot hijack/clear an already boundUid unless System Admin
+                         ((isSystemAdmin() ||
+                           (isDeptHeadForDept(existing().departmentId) &&
+                            isDeptHeadForDept(incoming().departmentId))) &&
+                          (isSystemAdmin() || existing().boundUid == '' || incoming().boundUid == existing().boundUid) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'collegeId', 'departmentId', 'majorId', 'groupId', 'academicYear', 'universityEmail', 'activationCodeSha256', 'boundUid', 'verificationMethod', 'importBatchId', 'active', 'updatedAt'])) ||
+                         // Student 2FA self-binding update (only when unbound, via verified EMAIL_MATCH or single-use ACTIVATION_CODE ticket)
+                         (existing().active == true &&
+                          existing().boundUid == '' &&
+                          incoming().boundUid == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['boundUid', 'verificationMethod', 'lastClaimTicketHash', 'updatedAt']) && (
+                            (incoming().verificationMethod == 'EMAIL_MATCH' &&
+                             'email_verified' in request.auth.token &&
+                             request.auth.token.email_verified == true &&
+                             existing().universityEmail != '' &&
+                             existing().universityEmail == request.auth.token.email) ||
+                            (incoming().verificationMethod == 'ACTIVATION_CODE' &&
+                             'lastClaimTicketHash' in incoming() &&
+                             isValidId(incoming().lastClaimTicketHash) &&
+                             exists(/databases/$(database)/documents/student_activation_index/$(incoming().lastClaimTicketHash)) &&
+                             get(/databases/$(database)/documents/student_activation_index/$(incoming().lastClaimTicketHash)).data.studentNumber == studentNumber &&
+                             get(/databases/$(database)/documents/student_activation_index/$(incoming().lastClaimTicketHash)).data.used == false &&
+                             getAfter(/databases/$(database)/documents/student_activation_index/$(incoming().lastClaimTicketHash)).data.used == true &&
+                             getAfter(/databases/$(database)/documents/student_activation_index/$(incoming().lastClaimTicketHash)).data.boundUid == request.auth.uid)
+                          ))
+                       );
+
+      allow delete: if isSystemAdmin() && isValidId(studentNumber);
+    }
+
+    // Cryptographic ticket index keyed by SHA-256(studentNumber + ":" + activationCode).
+    // Holds NO PII (no fullName, no email). Cannot be listed by students.
+    match /student_activation_index/{ticketHash} {
+      allow get: if isSignedIn() && isValidId(ticketHash);
+      allow list: if isSignedIn() && (
+        isSystemAdmin() ||
+        isDeptHeadForDept(resource.data.departmentId) ||
+        isDeanForDept(resource.data.departmentId)
+      );
+      allow create, update: if isSignedIn() && isValidId(ticketHash) &&
+                               isValidActivationTicket(incoming()) && (
+                                 isSystemAdmin() ||
+                                 isDeptHeadForDept(incoming().departmentId) ||
+                                 (resource != null &&
+                                  existing().used == false &&
+                                  existing().boundUid == '' &&
+                                  incoming().used == true &&
+                                  incoming().boundUid == request.auth.uid &&
+                                  incoming().diff(existing()).affectedKeys().hasOnly(['used', 'boundUid', 'updatedAt']))
+                               );
+      allow delete: if isSystemAdmin() && isValidId(ticketHash);
+    }
+
+    match /affiliation_change_requests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) && (
+        existing().uid == request.auth.uid ||
+        isSystemAdmin() ||
+        isDeptHeadForDept(existing().currentDepartmentId) ||
+        isDeptHeadForDept(existing().requestedDepartmentId) ||
+        isDeanForDept(existing().currentDepartmentId) ||
+        isDeanForDept(existing().requestedDepartmentId)
+      );
+      allow list: if isSignedIn() && (
+        resource.data.uid == request.auth.uid ||
+        isSystemAdmin() ||
+        isDeptHeadForDept(resource.data.currentDepartmentId) ||
+        isDeptHeadForDept(resource.data.requestedDepartmentId) ||
+        isDeanForDept(resource.data.currentDepartmentId) ||
+        isDeanForDept(resource.data.requestedDepartmentId)
+      );
+      allow create: if isSignedIn() && isValidId(requestId) &&
+                       incoming().keys().hasAll(['uid', 'studentName', 'currentStudentNumber', 'currentDepartmentId', 'requestedStudentNumber', 'requestedCollegeId', 'requestedDepartmentId', 'requestedMajorId', 'requestedGroupId', 'requestedAcademicYear', 'reason', 'status', 'reviewedByUid', 'reviewNote', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'studentName', 'currentStudentNumber', 'currentDepartmentId', 'requestedStudentNumber', 'requestedCollegeId', 'requestedDepartmentId', 'requestedMajorId', 'requestedGroupId', 'requestedAcademicYear', 'reason', 'status', 'reviewedByUid', 'reviewNote', 'createdAt', 'updatedAt']) &&
+                       incoming().uid == request.auth.uid &&
+                       incoming().status == 'PENDING' &&
+                       incoming().reviewedByUid == '' &&
+                       isValidAffiliationChangeRequest(incoming());
+      allow update: if isSignedIn() && isValidId(requestId) &&
+                       isValidAffiliationChangeRequest(incoming()) &&
+                       incoming().uid == existing().uid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().status in ['APPROVED', 'REJECTED'] &&
+                       incoming().reviewedByUid == request.auth.uid &&
+                       (isSystemAdmin() || isDeptHeadForDept(existing().currentDepartmentId) || isDeptHeadForDept(existing().requestedDepartmentId)) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedByUid', 'reviewNote', 'updatedAt']);
+      allow delete: if isSystemAdmin() && isValidId(requestId);
+    }
+
+    match /import_batches/{batchId} {
+      allow get: if isSignedIn() && isValidId(batchId) && canViewDept(existing().departmentId);
+      allow list: if isSignedIn() && canViewDept(resource.data.departmentId);
+      allow create: if isSignedIn() && isValidId(batchId) &&
+                       incoming().keys().hasAll(['importType', 'departmentId', 'fileName', 'totalRows', 'createdCount', 'updatedCount', 'skippedCount', 'failedCount', 'partialFailureSummary', 'uploadedByUid', 'uploadedByName', 'createdAt']) &&
+                       incoming().keys().hasOnly(['importType', 'departmentId', 'fileName', 'totalRows', 'createdCount', 'updatedCount', 'skippedCount', 'failedCount', 'partialFailureSummary', 'uploadedByUid', 'uploadedByName', 'createdAt']) &&
+                       incoming().uploadedByUid == request.auth.uid &&
+                       isValidImportBatch(incoming()) &&
+                       (isSystemAdmin() || isDeptHeadForDept(incoming().departmentId));
+      allow update, delete: if false;
+    }
+
+    match /notification_dispatches/{dispatchId} {
+      allow get: if isSignedIn() && isValidId(dispatchId) && canViewDept(existing().departmentId);
+      allow list: if isSignedIn() && canViewDept(resource.data.departmentId);
+      allow create: if isSignedIn() && isValidId(dispatchId) &&
+                       incoming().keys().hasAll(['notificationId', 'postId', 'departmentId', 'groupId', 'audienceKey', 'targetedCount', 'successCount', 'failureCount', 'summary', 'dispatchedByUid', 'createdAt']) &&
+                       incoming().keys().hasOnly(['notificationId', 'postId', 'departmentId', 'groupId', 'audienceKey', 'targetedCount', 'successCount', 'failureCount', 'summary', 'dispatchedByUid', 'createdAt']) &&
+                       incoming().dispatchedByUid == request.auth.uid &&
+                       isValidNotificationDispatchLog(incoming()) &&
+                       (isSystemAdmin() || isDeptHeadForDept(incoming().departmentId)) &&
+                       exists(/databases/$(database)/documents/notifications/$(incoming().notificationId));
+      allow update, delete: if false;
+    }
+
+    match /posts/{postId} {
+      allow get: if isSignedIn() && isValidId(postId) && (
+        canViewDept(existing().departmentId) ||
         (isApprovedMember() &&
          existing().status == 'PUBLISHED' &&
          existing().audienceKey in studentAudienceKeys())
       );
 
       allow list: if isSignedIn() && (
-        isSystemAdmin() ||
-        isDeptHeadForDept(resource.data.departmentId) ||
+        canViewDept(resource.data.departmentId) ||
         (isApprovedMember() &&
          resource.data.status == 'PUBLISHED' &&
          resource.data.audienceKey in studentAudienceKeys())
@@ -562,7 +947,7 @@ service cloud.firestore {
 
       allow create: if isSignedIn() && isValidId(postId) &&
                        incoming().keys().hasAll(['title', 'content', 'category', 'status', 'collegeId', 'departmentId', 'majorId', 'academicYear', 'audienceKey', 'attachments', 'notifyAudience', 'createdByUid', 'createdByName', 'updatedByUid', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['title', 'content', 'category', 'status', 'collegeId', 'departmentId', 'majorId', 'academicYear', 'audienceKey', 'dueAtMillis', 'courseName', 'taskInstructions', 'attachments', 'notifyAudience', 'createdByUid', 'createdByName', 'updatedByUid', 'createdAt', 'publishedAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['title', 'content', 'category', 'status', 'collegeId', 'departmentId', 'majorId', 'groupId', 'academicYear', 'audienceKey', 'dueAtMillis', 'courseName', 'taskInstructions', 'attachments', 'notifyAudience', 'createdByUid', 'createdByName', 'updatedByUid', 'createdAt', 'publishedAt', 'updatedAt']) &&
                        isValidPost(incoming()) &&
                        incoming().createdByUid == request.auth.uid &&
                        incoming().updatedByUid == request.auth.uid &&
@@ -576,28 +961,26 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        incoming().updatedByUid == request.auth.uid &&
                        (isSystemAdmin() || isDeptHeadForDept(existing().departmentId)) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'status', 'majorId', 'academicYear', 'audienceKey', 'dueAtMillis', 'courseName', 'taskInstructions', 'attachments', 'notifyAudience', 'updatedByUid', 'publishedAt', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'status', 'majorId', 'groupId', 'academicYear', 'audienceKey', 'dueAtMillis', 'courseName', 'taskInstructions', 'attachments', 'notifyAudience', 'updatedByUid', 'publishedAt', 'updatedAt']);
 
       allow delete: if isSystemAdmin() && isValidId(postId);
     }
 
     match /notifications/{notificationId} {
       allow get: if isSignedIn() && isValidId(notificationId) && (
-        isSystemAdmin() ||
-        isDeptHeadForDept(existing().departmentId) ||
+        canViewDept(existing().departmentId) ||
         (isApprovedMember() && existing().audienceKey in studentAudienceKeys())
       );
 
       allow list: if isSignedIn() && (
-        isSystemAdmin() ||
-        isDeptHeadForDept(resource.data.departmentId) ||
+        canViewDept(resource.data.departmentId) ||
         (isApprovedMember() && resource.data.audienceKey in studentAudienceKeys())
       );
 
       // Notification targets cannot be forged: postId must exist, be PUBLISHED, and match departmentId/audienceKey/category.
       allow create: if isSignedIn() && isValidId(notificationId) &&
                        incoming().keys().hasAll(['postId', 'title', 'body', 'category', 'departmentId', 'audienceKey', 'createdByUid', 'createdAt']) &&
-                       incoming().keys().hasOnly(['postId', 'title', 'body', 'category', 'departmentId', 'audienceKey', 'createdByUid', 'createdAt']) &&
+                       incoming().keys().hasOnly(['postId', 'title', 'body', 'category', 'departmentId', 'groupId', 'audienceKey', 'createdByUid', 'createdAt']) &&
                        isValidNotification(incoming()) &&
                        incoming().createdByUid == request.auth.uid &&
                        (isSystemAdmin() || isDeptHeadForDept(incoming().departmentId)) &&
@@ -614,27 +997,32 @@ service cloud.firestore {
     match /audit_logs/{logId} {
       allow get: if isSignedIn() && isValidId(logId) && (
         isSystemAdmin() ||
-        isDeptHeadForDept(existing().departmentId)
+        isDeptHeadForDept(existing().departmentId) ||
+        isDeanForDept(existing().departmentId)
       );
 
       allow list: if isSignedIn() && (
         isSystemAdmin() ||
-        isDeptHeadForDept(resource.data.departmentId)
+        isDeptHeadForDept(resource.data.departmentId) ||
+        isDeanForDept(resource.data.departmentId)
       );
 
       allow create: if isSignedIn() && isValidId(logId) &&
                        incoming().keys().hasAll(['action', 'actorUid', 'actorName', 'departmentId', 'targetType', 'targetId', 'summary', 'createdAt']) &&
-                       incoming().keys().hasOnly(['action', 'actorUid', 'actorName', 'departmentId', 'targetType', 'targetId', 'summary', 'createdAt']) &&
+                       incoming().keys().hasOnly(['action', 'actorUid', 'actorName', 'departmentId', 'targetType', 'targetId', 'summary', 'outcome', 'scope', 'createdAt']) &&
                        isValidAuditLog(incoming()) &&
                        incoming().actorUid == request.auth.uid &&
                        (!hasUserDoc() || incoming().actorName == currentUserData().displayName) &&
                        ((incoming().departmentId == 'SYSTEM' && isSystemAdmin()) ||
                         (incoming().departmentId != 'SYSTEM' &&
                          (isSystemAdmin() ||
+                          (canManageDeptHeadsForDept(incoming().departmentId) &&
+                           incoming().targetType in ['USER', 'DEPARTMENT']) ||
                           (isDeptHeadForDept(incoming().departmentId) &&
-                           incoming().targetType in ['POST', 'USER', 'SCHEDULE', 'REGULATION', 'TASK'])))) &&
+                           incoming().targetType in ['POST', 'USER', 'SCHEDULE', 'REGULATION', 'TASK', 'MAJOR', 'GROUP', 'ROSTER', 'NOTIFICATION'])))) &&
                        (incoming().targetType != 'USER' ||
                         isSystemAdmin() ||
+                        canManageDeptHeadsForDept(incoming().departmentId) ||
                         (exists(/databases/$(database)/documents/users/$(incoming().targetId)) &&
                          get(/databases/$(database)/documents/users/$(incoming().targetId)).data.departmentId == incoming().departmentId));
 
@@ -643,24 +1031,24 @@ service cloud.firestore {
 
     match /course_schedules/{scheduleId} {
       allow get: if isSignedIn() && isValidId(scheduleId) && (
-        isSystemAdmin() ||
-        isDeptHeadForDept(existing().departmentId) ||
+        canViewDept(existing().departmentId) ||
         (isApprovedMember() &&
          existing().active == true &&
-         existing().departmentId == currentUserData().departmentId)
+         existing().departmentId == currentUserData().departmentId &&
+         (!('groupId' in existing()) || existing().groupId == '' || (userGroupId() != '' && existing().groupId == userGroupId())))
       );
 
       allow list: if isSignedIn() && (
-        isSystemAdmin() ||
-        isDeptHeadForDept(resource.data.departmentId) ||
+        canViewDept(resource.data.departmentId) ||
         (isApprovedMember() &&
          resource.data.active == true &&
-         resource.data.departmentId == currentUserData().departmentId)
+         resource.data.departmentId == currentUserData().departmentId &&
+         (!('groupId' in resource.data) || resource.data.groupId == '' || (userGroupId() != '' && resource.data.groupId == userGroupId())))
       );
 
       allow create: if isSignedIn() && isValidId(scheduleId) &&
                        incoming().keys().hasAll(['collegeId', 'departmentId', 'majorId', 'academicYear', 'dayOfWeek', 'startTime', 'endTime', 'courseCode', 'courseName', 'instructorName', 'room', 'sessionType', 'notes', 'active', 'createdByUid', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['collegeId', 'departmentId', 'majorId', 'academicYear', 'dayOfWeek', 'startTime', 'endTime', 'courseCode', 'courseName', 'instructorName', 'room', 'sessionType', 'notes', 'active', 'createdByUid', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['collegeId', 'departmentId', 'majorId', 'groupId', 'academicYear', 'dayOfWeek', 'startTime', 'endTime', 'courseCode', 'courseName', 'instructorName', 'room', 'sessionType', 'academicTerm', 'importBatchId', 'notes', 'active', 'createdByUid', 'updatedByUid', 'createdAt', 'updatedAt']) &&
                        isValidCourseSchedule(incoming()) &&
                        incoming().createdByUid == request.auth.uid &&
                        (isSystemAdmin() || isDeptHeadForDept(incoming().departmentId));
@@ -679,8 +1067,7 @@ service cloud.firestore {
 
     match /regulations/{regulationId} {
       allow get: if isSignedIn() && isValidId(regulationId) && (
-        isSystemAdmin() ||
-        isDeptHeadForDept(existing().departmentId) ||
+        canViewDept(existing().departmentId) ||
         (isApprovedStaff() && existing().departmentId == '') ||
         (isApprovedMember() &&
          existing().active == true &&
@@ -688,8 +1075,7 @@ service cloud.firestore {
       );
 
       allow list: if isSignedIn() && (
-        isSystemAdmin() ||
-        isDeptHeadForDept(resource.data.departmentId) ||
+        canViewDept(resource.data.departmentId) ||
         (isApprovedStaff() && resource.data.departmentId == '') ||
         (isApprovedMember() &&
          resource.data.active == true &&
@@ -719,16 +1105,14 @@ service cloud.firestore {
 
     match /tasks/{taskId} {
       allow get: if isSignedIn() && isValidId(taskId) && (
-        isSystemAdmin() ||
-        isDeptHeadForDept(existing().departmentId) ||
+        canViewDept(existing().departmentId) ||
         (isApprovedMember() &&
          existing().active == true &&
          existing().audienceKey in studentAudienceKeys())
       );
 
       allow list: if isSignedIn() && (
-        isSystemAdmin() ||
-        isDeptHeadForDept(resource.data.departmentId) ||
+        canViewDept(resource.data.departmentId) ||
         (isApprovedMember() &&
          resource.data.active == true &&
          resource.data.audienceKey in studentAudienceKeys())
@@ -736,7 +1120,7 @@ service cloud.firestore {
 
       allow create: if isSignedIn() && isValidId(taskId) &&
                        incoming().keys().hasAll(['title', 'description', 'courseCode', 'courseName', 'taskType', 'priority', 'collegeId', 'departmentId', 'majorId', 'academicYear', 'audienceKey', 'dueAtMillis', 'points', 'instructorName', 'submissionMethod', 'active', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['title', 'description', 'courseCode', 'courseName', 'taskType', 'priority', 'collegeId', 'departmentId', 'majorId', 'academicYear', 'audienceKey', 'dueAtMillis', 'points', 'instructorName', 'submissionMethod', 'active', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['title', 'description', 'courseCode', 'courseName', 'taskType', 'priority', 'collegeId', 'departmentId', 'majorId', 'groupId', 'academicYear', 'audienceKey', 'dueAtMillis', 'points', 'instructorName', 'submissionMethod', 'active', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt']) &&
                        isValidAcademicTask(incoming()) &&
                        incoming().createdByUid == request.auth.uid &&
                        (isSystemAdmin() || isDeptHeadForDept(incoming().departmentId));
@@ -748,7 +1132,7 @@ service cloud.firestore {
                        incoming().createdByUid == existing().createdByUid &&
                        incoming().createdAt == existing().createdAt &&
                        (isSystemAdmin() || isDeptHeadForDept(existing().departmentId)) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'courseCode', 'courseName', 'taskType', 'priority', 'majorId', 'academicYear', 'audienceKey', 'dueAtMillis', 'points', 'instructorName', 'submissionMethod', 'active', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'courseCode', 'courseName', 'taskType', 'priority', 'majorId', 'groupId', 'academicYear', 'audienceKey', 'dueAtMillis', 'points', 'instructorName', 'submissionMethod', 'active', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(taskId) &&
                        (isSystemAdmin() || isDeptHeadForDept(existing().departmentId));

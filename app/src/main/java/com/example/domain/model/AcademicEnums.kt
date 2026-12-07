@@ -3,11 +3,35 @@ package com.example.domain.model
 enum class UserRole(val arabicLabel: String) {
     STUDENT("طالب"),
     DEPARTMENT_HEAD("رئيس قسم"),
+    DEAN("عميد"),
     SYSTEM_ADMIN("مشرف نظام");
 
     companion object {
         fun fromRaw(raw: String?): UserRole =
             entries.firstOrNull { it.name == raw } ?: STUDENT
+    }
+}
+
+enum class StudentVerificationMethod(val arabicLabel: String) {
+    NONE("مراجعة إدارية"),
+    EMAIL_MATCH("تطابق البريد الجامعي"),
+    ACTIVATION_CODE("رمز تفعيل لمرة واحدة"),
+    ADMIN_MANUAL("اعتماد إداري مباشر");
+
+    companion object {
+        fun fromRaw(raw: String?): StudentVerificationMethod =
+            entries.firstOrNull { it.name == raw } ?: NONE
+    }
+}
+
+enum class AffiliationRequestStatus(val arabicLabel: String) {
+    PENDING("قيد المراجعة"),
+    APPROVED("معتمد"),
+    REJECTED("مرفوض");
+
+    companion object {
+        fun fromRaw(raw: String?): AffiliationRequestStatus =
+            entries.firstOrNull { it.name == raw } ?: PENDING
     }
 }
 

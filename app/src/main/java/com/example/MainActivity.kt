@@ -90,8 +90,9 @@ class MainActivity : ComponentActivity() {
             pendingPostId = postId
         }
         val tabExtra = intent?.getStringExtra(AcademicNotificationHelper.EXTRA_OPEN_TAB)
-        if (tabExtra == AcademicNotificationHelper.TAB_TASKS) {
-            pendingTab = PortalTab.TASKS
+        when (tabExtra) {
+            AcademicNotificationHelper.TAB_TASKS -> pendingTab = PortalTab.TASKS
+            AcademicNotificationHelper.TAB_SCHEDULE -> pendingTab = PortalTab.SCHEDULE
         }
     }
 }
@@ -177,6 +178,7 @@ private fun AuthenticatedPortalGate(
                     userProfileRepository = appContainer.userProfileRepository,
                     catalogRepository = appContainer.catalogRepository,
                     submitEnrollmentUseCase = appContainer.submitEnrollmentUseCase,
+                    claimStudentRosterUseCase = appContainer.claimStudentRosterUseCase,
                     bootstrapAcademicDataUseCase = appContainer.bootstrapAcademicDataUseCase
                 )
             }
@@ -236,6 +238,7 @@ private fun AuthenticatedPortalGate(
                                     scheduleRepository = appContainer.scheduleRepository,
                                     regulationRepository = appContainer.regulationRepository,
                                     taskRepository = appContainer.taskRepository,
+                                    rosterAndImportRepository = appContainer.rosterAndImportRepository,
                                     saveAcademicPostUseCase = appContainer.saveAcademicPostUseCase,
                                     changePostStatusUseCase = appContainer.changePostStatusUseCase,
                                     reviewStudentEnrollmentUseCase = appContainer.reviewStudentEnrollmentUseCase,
@@ -246,7 +249,12 @@ private fun AuthenticatedPortalGate(
                                     deleteRegulationUseCase = appContainer.deleteRegulationUseCase,
                                     saveAcademicTaskUseCase = appContainer.saveAcademicTaskUseCase,
                                     deleteAcademicTaskUseCase = appContainer.deleteAcademicTaskUseCase,
-                                    toggleTaskCompletionUseCase = appContainer.toggleTaskCompletionUseCase
+                                    toggleTaskCompletionUseCase = appContainer.toggleTaskCompletionUseCase,
+                                    saveStudyGroupUseCase = appContainer.saveStudyGroupUseCase,
+                                    commitStudentRosterImportUseCase = appContainer.commitStudentRosterImportUseCase,
+                                    commitScheduleImportWithNotificationUseCase = appContainer.commitScheduleImportWithNotificationUseCase,
+                                    submitAffiliationChangeRequestUseCase = appContainer.submitAffiliationChangeRequestUseCase,
+                                    reviewAffiliationChangeRequestUseCase = appContainer.reviewAffiliationChangeRequestUseCase
                                 )
                             }
                         }

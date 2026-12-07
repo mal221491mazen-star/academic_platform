@@ -7,12 +7,15 @@ import com.example.domain.model.AcademicYear
 import com.example.domain.model.College
 import com.example.domain.model.Department
 import com.example.domain.model.Major
+import com.example.domain.model.StudyGroup
 import com.example.domain.model.UserProfile
 import com.example.domain.repository.AcademicCatalogRepository
 import com.example.domain.repository.AuthRepository
 import com.example.domain.repository.AuthUserSession
+import com.example.domain.repository.RosterClaimOutcome
 import com.example.domain.repository.UserProfileRepository
 import com.example.domain.usecase.BootstrapAcademicDataUseCase
+import com.example.domain.usecase.ClaimStudentRosterUseCase
 import com.example.domain.usecase.SubmitEnrollmentUseCase
 import com.example.presentation.common.UiState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,19 +33,24 @@ data class EnrollmentCatalogData(
     val profile: UserProfile?,
     val colleges: List<College>,
     val departments: List<Department>,
-    val majors: List<Major>
+    val majors: List<Major>,
+    val studyGroups: List<StudyGroup> = emptyList()
 )
 
 data class EnrollmentFormState(
     val displayName: String = "",
     val studentNumber: String = "",
+    val activationCode: String = "",
     val selectedCollegeId: String = "",
     val selectedDepartmentId: String = "",
     val selectedMajorId: String = "",
+    val selectedGroupId: String = "",
     val selectedAcademicYear: AcademicYear = AcademicYear.YEAR_1,
     val isSubmitting: Boolean = false,
+    val isClaimingRoster: Boolean = false,
     val isEditingAffiliation: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val claimOutcomeMessage: String? = null
 )
 
 class OnboardingViewModel(
@@ -51,6 +59,7 @@ class OnboardingViewModel(
     userProfileRepository: UserProfileRepository,
     catalogRepository: AcademicCatalogRepository,
     private val submitEnrollmentUseCase: SubmitEnrollmentUseCase,
+    private val claimStudentRosterUseCase: ClaimStudentRosterUseCase,
     private val bootstrapAcademicDataUseCase: BootstrapAcademicDataUseCase
 ) : ViewModel() {
 
@@ -58,13 +67,15 @@ class OnboardingViewModel(
         userProfileRepository.observeUserProfile(session.uid),
         catalogRepository.observeColleges(includeInactive = false),
         catalogRepository.observeDepartments(includeInactive = false),
-        catalogRepository.observeMajors(includeInactive = false)
-    ) { profile, colleges, departments, majors ->
+        catalogRepository.observeMajors(includeInactive = false),
+        catalogRepository.observeStudyGroups(includeInactive = false)
+    ) { profile, colleges, departments, majors, studyGroups ->
         EnrollmentCatalogData(
             profile = profile,
             colleges = colleges,
             departments = departments,
-            majors = majors
+            majors = majors,
+            studyGroups = studyGroups
         )
     }
         .map<EnrollmentCatalogData, UiState<EnrollmentCatalogData>> { UiState.Success(it) }
@@ -89,7 +100,13 @@ class OnboardingViewModel(
         }
     }
 
-    fun prefillFromExisting(profile: UserProfile?, colleges: List<College>, departments: List<Department>, majors: List<Major>) {
+    fun prefillFromExisting(
+        profile: UserProfile?,
+        colleges: List<College>,
+        departments: List<Department>,
+        majors: List<Major>,
+        studyGroups: List<StudyGroup> = emptyList()
+    ) {
         _formState.update { current ->
             val collegeId = current.selectedCollegeId.ifBlank {
                 profile?.collegeId?.takeIf { it.isNotBlank() } ?: colleges.firstOrNull()?.id.orEmpty()
@@ -102,6 +119,13 @@ class OnboardingViewModel(
             val majorId = current.selectedMajorId.takeIf { id -> majorCandidates.any { it.id == id } }
                 ?: profile?.majorId?.takeIf { id -> majorCandidates.any { it.id == id } }
                 ?: majorCandidates.firstOrNull()?.id.orEmpty()
+            val groupCandidates = studyGroups.filter {
+                it.departmentId == departmentId && (it.majorId.isBlank() || it.majorId == majorId)
+            }
+            val groupId = current.selectedGroupId.takeIf { id -> groupCandidates.any { it.id == id } }
+                ?: profile?.groupId?.takeIf { id -> groupCandidates.any { it.id == id } }
+                ?: groupCandidates.firstOrNull()?.id.orEmpty()
+
             current.copy(
                 displayName = if (current.displayName.isBlank() || current.displayName == session.displayName) {
                     profile?.displayName?.ifBlank { session.displayName } ?: session.displayName
@@ -110,6 +134,7 @@ class OnboardingViewModel(
                 selectedCollegeId = collegeId,
                 selectedDepartmentId = departmentId,
                 selectedMajorId = majorId,
+                selectedGroupId = groupId,
                 selectedAcademicYear = if (profile != null && profile.academicYear != AcademicYear.ALL && !current.isEditingAffiliation) {
                     profile.academicYear
                 } else current.selectedAcademicYear
@@ -122,36 +147,73 @@ class OnboardingViewModel(
     }
 
     fun onStudentNumberChanged(value: String) {
-        _formState.update { it.copy(studentNumber = value, errorMessage = null) }
+        _formState.update { it.copy(studentNumber = value, errorMessage = null, claimOutcomeMessage = null) }
     }
 
-    fun onCollegeSelected(collegeId: String, departments: List<Department>, majors: List<Major>) {
+    fun onActivationCodeChanged(value: String) {
+        _formState.update { it.copy(activationCode = value, errorMessage = null, claimOutcomeMessage = null) }
+    }
+
+    fun onCollegeSelected(
+        collegeId: String,
+        departments: List<Department>,
+        majors: List<Major>,
+        studyGroups: List<StudyGroup> = emptyList()
+    ) {
         val nextDepts = departments.filter { it.collegeId == collegeId }
         val nextDeptId = nextDepts.firstOrNull()?.id.orEmpty()
         val nextMajors = majors.filter { it.departmentId == nextDeptId }
+        val nextMajorId = nextMajors.firstOrNull()?.id.orEmpty()
+        val nextGroupId = studyGroups.firstOrNull {
+            it.departmentId == nextDeptId && (it.majorId.isBlank() || it.majorId == nextMajorId)
+        }?.id.orEmpty()
         _formState.update {
             it.copy(
                 selectedCollegeId = collegeId,
                 selectedDepartmentId = nextDeptId,
-                selectedMajorId = nextMajors.firstOrNull()?.id.orEmpty(),
+                selectedMajorId = nextMajorId,
+                selectedGroupId = nextGroupId,
                 errorMessage = null
             )
         }
     }
 
-    fun onDepartmentSelected(departmentId: String, majors: List<Major>) {
+    fun onDepartmentSelected(
+        departmentId: String,
+        majors: List<Major>,
+        studyGroups: List<StudyGroup> = emptyList()
+    ) {
         val nextMajors = majors.filter { it.departmentId == departmentId }
+        val nextMajorId = nextMajors.firstOrNull()?.id.orEmpty()
+        val nextGroupId = studyGroups.firstOrNull {
+            it.departmentId == departmentId && (it.majorId.isBlank() || it.majorId == nextMajorId)
+        }?.id.orEmpty()
         _formState.update {
             it.copy(
                 selectedDepartmentId = departmentId,
-                selectedMajorId = nextMajors.firstOrNull()?.id.orEmpty(),
+                selectedMajorId = nextMajorId,
+                selectedGroupId = nextGroupId,
                 errorMessage = null
             )
         }
     }
 
-    fun onMajorSelected(majorId: String) {
-        _formState.update { it.copy(selectedMajorId = majorId, errorMessage = null) }
+    fun onMajorSelected(majorId: String, studyGroups: List<StudyGroup> = emptyList()) {
+        val deptId = _formState.value.selectedDepartmentId
+        val nextGroupId = studyGroups.firstOrNull {
+            it.departmentId == deptId && (it.majorId.isBlank() || it.majorId == majorId)
+        }?.id.orEmpty()
+        _formState.update {
+            it.copy(
+                selectedMajorId = majorId,
+                selectedGroupId = nextGroupId,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun onGroupSelected(groupId: String) {
+        _formState.update { it.copy(selectedGroupId = groupId, errorMessage = null) }
     }
 
     fun onAcademicYearSelected(year: AcademicYear) {
@@ -166,6 +228,64 @@ class OnboardingViewModel(
         _formState.update { it.copy(isEditingAffiliation = false, errorMessage = null) }
     }
 
+    fun claimWithStudentNumberAndSecondFactor() {
+        val state = _formState.value
+        _formState.update {
+            it.copy(isClaimingRoster = true, errorMessage = null, claimOutcomeMessage = null)
+        }
+        viewModelScope.launch {
+            val result = claimStudentRosterUseCase(
+                session = session,
+                displayName = state.displayName,
+                studentNumber = state.studentNumber,
+                activationCode = state.activationCode.ifBlank { null }
+            )
+            result.onSuccess { outcome ->
+                when (outcome) {
+                    is RosterClaimOutcome.BoundSuccess -> {
+                        val e = outcome.rosterEntry
+                        _formState.update {
+                            it.copy(
+                                isClaimingRoster = false,
+                                isEditingAffiliation = false,
+                                displayName = e.fullName.ifBlank { it.displayName },
+                                selectedCollegeId = e.collegeId.ifBlank { it.selectedCollegeId },
+                                selectedDepartmentId = e.departmentId.ifBlank { it.selectedDepartmentId },
+                                selectedMajorId = e.majorId.ifBlank { it.selectedMajorId },
+                                selectedGroupId = e.groupId.ifBlank { it.selectedGroupId },
+                                selectedAcademicYear = if (e.academicYear != AcademicYear.ALL) e.academicYear else it.selectedAcademicYear,
+                                claimOutcomeMessage = "تم التحقق التلقائي وربط سجل الطالب (${e.fullName}) بنجاح."
+                            )
+                        }
+                    }
+                    is RosterClaimOutcome.ConflictBlocked -> {
+                        _formState.update {
+                            it.copy(
+                                isClaimingRoster = false,
+                                errorMessage = outcome.reasonAr
+                            )
+                        }
+                    }
+                    is RosterClaimOutcome.PendingManualReview -> {
+                        _formState.update {
+                            it.copy(
+                                isClaimingRoster = false,
+                                claimOutcomeMessage = outcome.reasonAr
+                            )
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                _formState.update {
+                    it.copy(
+                        isClaimingRoster = false,
+                        errorMessage = err.localizedMessage ?: "تعذر التحقق التلقائي من الرقم الجامعي."
+                    )
+                }
+            }
+        }
+    }
+
     fun submitEnrollment() {
         val state = _formState.value
         _formState.update { it.copy(isSubmitting = true, errorMessage = null) }
@@ -177,6 +297,7 @@ class OnboardingViewModel(
                 collegeId = state.selectedCollegeId,
                 departmentId = state.selectedDepartmentId,
                 majorId = state.selectedMajorId,
+                groupId = state.selectedGroupId,
                 academicYear = state.selectedAcademicYear
             )
             result.onSuccess {

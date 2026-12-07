@@ -183,12 +183,35 @@ class FirestoreRegulationRepository(
         }
     }
 
-    override suspend fun seedInitialRegulationsIfEmpty(creatorUid: String): Result<Unit> = try {
-        val existing = db.collection("regulations").limit(1).get().await()
+    override suspend fun seedInitialRegulationsIfEmpty(
+        creatorUid: String,
+        departmentId: String?
+    ): Result<Unit> = try {
+        val scopedDept = departmentId?.takeIf { it.isNotBlank() }
+        val query = if (scopedDept != null) {
+            db.collection("regulations").whereEqualTo("departmentId", scopedDept).limit(1)
+        } else {
+            db.collection("regulations").limit(1)
+        }
+        val existing = query.get().await()
         if (existing.isEmpty) {
             val uid = creatorUid.ifBlank { requireUserId() }
+            val candidates = DefaultRegulationSeed.entries(uid).let { all ->
+                if (scopedDept != null) {
+                    all.filter { (_, doc) ->
+                        doc.scope == RegulationScope.DEPARTMENT && doc.departmentId == scopedDept
+                    }
+                } else {
+                    all
+                }
+            }
+            if (candidates.isEmpty() && scopedDept != null) {
+                return Result.failure(
+                    IllegalStateException("لا توجد لوائح نموذجية جاهزة لهذا القسم؛ استخدم زر «إضافة لائحة PDF».")
+                )
+            }
             val batch = db.batch()
-            DefaultRegulationSeed.entries(uid).forEach { (id, doc) ->
+            candidates.forEach { (id, doc) ->
                 batch.set(db.collection("regulations").document(id), RegulationDto.toCreateMap(doc))
             }
             batch.commit().await()

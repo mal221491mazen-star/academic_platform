@@ -19,51 +19,58 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Article
+import androidx.compose.material.icons.automirrored.rounded.Assignment
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.HowToReg
 import androidx.compose.material.icons.rounded.PauseCircle
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.rounded.School
+import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.AcademicPost
+import com.example.domain.model.AffiliationChangeRequest
+import com.example.domain.model.AffiliationRequestStatus
 import com.example.domain.model.AuditLogEntry
 import com.example.domain.model.College
 import com.example.domain.model.Department
+import com.example.domain.model.ImportBatchRecord
 import com.example.domain.model.Major
 import com.example.domain.model.PostCategory
 import com.example.domain.model.PostStatus
+import com.example.domain.model.StudentRosterEntry
+import com.example.domain.model.StudyGroup
 import com.example.domain.model.UserProfile
 import com.example.domain.model.UserRole
 import com.example.domain.model.VerificationStatus
@@ -72,6 +79,13 @@ import com.example.presentation.common.EmptyAcademicState
 import com.example.presentation.common.UiState
 import com.example.presentation.common.VerificationStatusChip
 
+private enum class AdminUserFilter(val arabicLabel: String) {
+    ALL("الكل"),
+    PENDING("قيد المراجعة"),
+    STAFF("القيادات الأكاديمية"),
+    STUDENTS("الطلاب")
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AdminManagementScreen(
@@ -79,18 +93,28 @@ fun AdminManagementScreen(
     colleges: List<College>,
     departments: List<Department>,
     majors: List<Major>,
+    studyGroups: List<StudyGroup>,
     selectedDeptId: String,
     postsState: UiState<List<AcademicPost>>,
     managedUsersState: UiState<List<UserProfile>>,
+    departmentRosterState: UiState<List<StudentRosterEntry>>,
+    affiliationRequestsState: UiState<List<AffiliationChangeRequest>>,
+    importBatchesState: UiState<List<ImportBatchRecord>>,
     auditLogsState: UiState<List<AuditLogEntry>>,
     onSelectDepartment: (String) -> Unit,
     onCreatePost: () -> Unit,
     onSeedSamplePosts: () -> Unit,
     onOpenPost: (AcademicPost) -> Unit,
+    onOpenDeanDashboard: () -> Unit,
+    onOpenStudentImport: () -> Unit,
+    onOpenScheduleImport: () -> Unit,
     onReviewStudent: (UserProfile, VerificationStatus) -> Unit,
-    onAssignRole: (UserProfile, UserRole, VerificationStatus, List<String>) -> Unit,
+    onReviewAffiliationRequest: (AffiliationChangeRequest, AffiliationRequestStatus, String) -> Unit,
+    onAssignRole: (UserProfile, UserRole, VerificationStatus, List<String>, Boolean) -> Unit,
     onAddDepartment: (String, String, String) -> Unit,
     onAddMajor: (String, String, String) -> Unit,
+    onAddStudyGroup: (String, String, String, String, String) -> Unit,
+    onNavigateToTab: (PortalTab) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -98,10 +122,16 @@ fun AdminManagementScreen(
         if (profile.isSystemAdmin) departments
         else departments.filter { it.id in profile.assignedDepartmentIds }
     }
+    val activeDeptId = remember(selectedDeptId, managedDepartments, profile) {
+        selectedDeptId.takeIf { id -> managedDepartments.any { it.id == id } }
+            ?: managedDepartments.firstOrNull()?.id
+            ?: profile.departmentId
+    }
 
     var roleDialogTarget by remember { mutableStateOf<UserProfile?>(null) }
     var showAddDeptDialog by remember { mutableStateOf(false) }
     var showAddMajorDialog by remember { mutableStateOf(false) }
+    var showAddGroupDialog by remember { mutableStateOf(false) }
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
@@ -116,7 +146,7 @@ fun AdminManagementScreen(
                 ) {
                     items(managedDepartments, key = { it.id }) { dept ->
                         FilterChip(
-                            selected = selectedDeptId == dept.id,
+                            selected = activeDeptId == dept.id,
                             onClick = { onSelectDepartment(dept.id) },
                             label = { Text(dept.nameAr) }
                         )
@@ -128,48 +158,65 @@ fun AdminManagementScreen(
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text("المنشورات") },
+                    text = { Text("الإدارة والمحتوى") },
                     modifier = Modifier.testTag("admin_tab_posts")
                 )
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    text = { Text("الطلاب") },
+                    text = { Text(if (profile.isSystemAdmin || profile.isDean) "المستخدمون والطلبات" else "الطلاب والطلبات") },
                     modifier = Modifier.testTag("admin_tab_students")
                 )
                 Tab(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    text = { Text("الحوكمة والتدقيق") },
+                    text = { Text("الهيكل والتدقيق") },
                     modifier = Modifier.testTag("admin_tab_governance")
                 )
             }
 
             when (selectedTab) {
                 0 -> AdminPostsTab(
+                    profile = profile,
                     postsState = postsState,
                     usersState = managedUsersState,
+                    rosterState = departmentRosterState,
                     departments = departments,
                     majors = majors,
+                    activeDeptId = activeDeptId,
                     onCreatePost = onCreatePost,
                     onSeedSamplePosts = onSeedSamplePosts,
-                    onOpenPost = onOpenPost
+                    onOpenPost = onOpenPost,
+                    onOpenDeanDashboard = onOpenDeanDashboard,
+                    onOpenStudentImport = onOpenStudentImport,
+                    onOpenScheduleImport = onOpenScheduleImport,
+                    onNavigateToTab = onNavigateToTab
                 )
                 1 -> AdminStudentsTab(
                     actor = profile,
+                    activeDeptId = activeDeptId,
                     usersState = managedUsersState,
+                    rosterState = departmentRosterState,
+                    requestsState = affiliationRequestsState,
                     departments = departments,
                     majors = majors,
+                    studyGroups = studyGroups,
+                    onOpenStudentImport = onOpenStudentImport,
                     onReviewStudent = onReviewStudent,
+                    onReviewAffiliationRequest = onReviewAffiliationRequest,
                     onOpenRoleDialog = { roleDialogTarget = it }
                 )
                 2 -> AdminGovernanceTab(
                     profile = profile,
+                    activeDeptId = activeDeptId,
                     auditLogsState = auditLogsState,
+                    importBatchesState = importBatchesState,
                     departments = departments,
                     majors = majors,
+                    studyGroups = studyGroups,
                     onShowAddDept = { showAddDeptDialog = true },
-                    onShowAddMajor = { showAddMajorDialog = true }
+                    onShowAddMajor = { showAddMajorDialog = true },
+                    onShowAddGroup = { showAddGroupDialog = true }
                 )
             }
         }
@@ -177,11 +224,12 @@ fun AdminManagementScreen(
 
     roleDialogTarget?.let { targetUser ->
         RoleAssignmentDialog(
+            actor = profile,
             targetUser = targetUser,
             departments = departments,
             onDismiss = { roleDialogTarget = null },
-            onConfirm = { newRole, newStatus, assignedIds ->
-                onAssignRole(targetUser, newRole, newStatus, assignedIds)
+            onConfirm = { newRole, newStatus, assignedIds, canManageHeads ->
+                onAssignRole(targetUser, newRole, newStatus, assignedIds, canManageHeads)
                 roleDialogTarget = null
             }
         )
@@ -199,8 +247,9 @@ fun AdminManagementScreen(
     }
 
     if (showAddMajorDialog) {
+        val scopedDepts = if (profile.isSystemAdmin) departments else managedDepartments
         AddMajorDialog(
-            departments = departments,
+            departments = scopedDepts,
             onDismiss = { showAddMajorDialog = false },
             onConfirm = { dept, name ->
                 onAddMajor(dept.collegeId, dept.id, name)
@@ -208,76 +257,180 @@ fun AdminManagementScreen(
             }
         )
     }
+
+    if (showAddGroupDialog) {
+        val scopedDepts = if (profile.isSystemAdmin) departments else managedDepartments
+        AddStudyGroupDialog(
+            departments = scopedDepts,
+            majors = majors,
+            defaultDepartmentId = activeDeptId,
+            onDismiss = { showAddGroupDialog = false },
+            onConfirm = { colId, deptId, majId, name, code ->
+                onAddStudyGroup(colId, deptId, majId, name, code)
+                showAddGroupDialog = false
+            }
+        )
+    }
 }
 
 @Composable
 private fun AdminPostsTab(
+    profile: UserProfile,
     postsState: UiState<List<AcademicPost>>,
     usersState: UiState<List<UserProfile>>,
+    rosterState: UiState<List<StudentRosterEntry>>,
     departments: List<Department>,
     majors: List<Major>,
+    activeDeptId: String,
     onCreatePost: () -> Unit,
     onSeedSamplePosts: () -> Unit,
-    onOpenPost: (AcademicPost) -> Unit
+    onOpenPost: (AcademicPost) -> Unit,
+    onOpenDeanDashboard: () -> Unit,
+    onOpenStudentImport: () -> Unit,
+    onOpenScheduleImport: () -> Unit,
+    onNavigateToTab: (PortalTab) -> Unit
 ) {
     val posts = (postsState as? UiState.Success)?.data.orEmpty()
     val users = (usersState as? UiState.Success)?.data.orEmpty()
+    val roster = (rosterState as? UiState.Success)?.data.orEmpty()
     val approvedStudents = users.count { it.role == UserRole.STUDENT && it.verificationStatus == VerificationStatus.APPROVED }
     val pendingStudents = users.count { it.role == UserRole.STUDENT && it.verificationStatus == VerificationStatus.PENDING }
     val publishedPosts = posts.count { it.status == PostStatus.PUBLISHED }
-    val activeTasks = posts.count { it.category == PostCategory.TASK && it.status == PostStatus.PUBLISHED }
+    val activeDeptName = departments.firstOrNull { it.id == activeDeptId }?.nameAr ?: "القسم"
+    val canManageDept = profile.canManageDepartment(activeDeptId)
 
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // FR-025: Administrative Statistics Overview
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                StatTile("في الكشف المستورد", roster.size.toString(), Icons.Rounded.UploadFile, Modifier.weight(1f))
                 StatTile("طلاب معتمدون", approvedStudents.toString(), Icons.Rounded.HowToReg, Modifier.weight(1f))
-                StatTile("قيد المراجعة", pendingStudents.toString(), Icons.Rounded.Group, Modifier.weight(1f))
             }
         }
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                StatTile("قيد المراجعة", pendingStudents.toString(), Icons.Rounded.Group, Modifier.weight(1f))
                 StatTile("منشورات منشورة", publishedPosts.toString(), Icons.AutoMirrored.Rounded.Article, Modifier.weight(1f))
-                StatTile("مهام نشطة", activeTasks.toString(), Icons.Rounded.AutoAwesome, Modifier.weight(1f))
             }
         }
 
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+        if (profile.isDean || profile.isSystemAdmin) {
+            item {
                 Button(
-                    onClick = onCreatePost,
+                    onClick = onOpenDeanDashboard,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
-                        .weight(1f)
-                        .height(50.dp)
-                        .testTag("create_post_button")
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("open_dean_dashboard_button")
                 ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("إنشاء منشور جديد")
+                    Icon(Icons.Rounded.School, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("فتح لوحة إشراف العميد والتقارير")
                 }
-                if (posts.isEmpty()) {
-                    OutlinedButton(
-                        onClick = onSeedSamplePosts,
+            }
+        }
+
+        if (canManageDept) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("إدارة محتوى $activeDeptName", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            item {
+                                OutlinedButton(
+                                    onClick = onOpenStudentImport,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.testTag("admin_import_students_excel")
+                                ) {
+                                    Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("استيراد طلاب Excel")
+                                }
+                            }
+                            item {
+                                OutlinedButton(
+                                    onClick = onOpenScheduleImport,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.testTag("admin_import_schedule_excel")
+                                ) {
+                                    Icon(Icons.Rounded.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("استيراد جدول Excel")
+                                }
+                            }
+                            item {
+                                OutlinedButton(
+                                    onClick = onCreatePost,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.testTag("admin_quick_announcement")
+                                ) {
+                                    Icon(Icons.Rounded.Campaign, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("نشر إعلان")
+                                }
+                            }
+                            item {
+                                OutlinedButton(
+                                    onClick = { onNavigateToTab(PortalTab.REGULATIONS) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.testTag("admin_quick_regulation")
+                                ) {
+                                    Icon(Icons.Rounded.Gavel, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("لائحة PDF")
+                                }
+                            }
+                            item {
+                                OutlinedButton(
+                                    onClick = { onNavigateToTab(PortalTab.TASKS) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.testTag("admin_quick_tasks")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Rounded.Assignment, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("إضافة مهمة")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = onCreatePost,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(50.dp)
-                            .testTag("seed_demo_posts_button")
+                            .height(48.dp)
+                            .testTag("create_post_button")
                     ) {
-                        Text("نشر أمثلة تجريبية")
+                        Icon(Icons.Rounded.Add, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("إنشاء منشور جديد")
+                    }
+                    if (posts.isEmpty()) {
+                        OutlinedButton(
+                            onClick = onSeedSamplePosts,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("seed_demo_posts_button")
+                        ) {
+                            Text("نشر أمثلة تجريبية")
+                        }
                     }
                 }
             }
@@ -298,7 +451,7 @@ private fun AdminPostsTab(
                         EmptyAcademicState(
                             Icons.AutoMirrored.Rounded.Article,
                             "لا توجد منشورات بعد",
-                            "ابدأ بإنشاء إعلان أو جدول أو لائحة أو مهمة موجهة لطلاب القسم."
+                            "ستظهر هنا جميع منشورات وإعلانات $activeDeptName."
                         )
                     }
                 } else {
@@ -321,7 +474,7 @@ private fun AdminPostsTab(
 private fun StatTile(
     label: String,
     value: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     modifier: Modifier = Modifier
 ) {
     Card(
@@ -354,33 +507,172 @@ private fun StatTile(
 @Composable
 private fun AdminStudentsTab(
     actor: UserProfile,
+    activeDeptId: String,
     usersState: UiState<List<UserProfile>>,
+    rosterState: UiState<List<StudentRosterEntry>>,
+    requestsState: UiState<List<AffiliationChangeRequest>>,
     departments: List<Department>,
     majors: List<Major>,
+    studyGroups: List<StudyGroup>,
+    onOpenStudentImport: () -> Unit,
     onReviewStudent: (UserProfile, VerificationStatus) -> Unit,
+    onReviewAffiliationRequest: (AffiliationChangeRequest, AffiliationRequestStatus, String) -> Unit,
     onOpenRoleDialog: (UserProfile) -> Unit
 ) {
+    var userFilter by remember { mutableStateOf(AdminUserFilter.ALL) }
+    val availableFilters = remember(actor.isSystemAdmin, actor.isDean) {
+        if (actor.isSystemAdmin || actor.isDean) {
+            listOf(AdminUserFilter.ALL, AdminUserFilter.PENDING, AdminUserFilter.STAFF, AdminUserFilter.STUDENTS)
+        } else {
+            listOf(AdminUserFilter.ALL, AdminUserFilter.PENDING, AdminUserFilter.STUDENTS)
+        }
+    }
+    val roster = (rosterState as? UiState.Success)?.data.orEmpty()
+    val changeRequests = (requestsState as? UiState.Success)?.data.orEmpty()
+        .filter { it.status == AffiliationRequestStatus.PENDING }
+
     when (usersState) {
         is UiState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator()
         }
-        is UiState.Error -> EmptyAcademicState(Icons.Rounded.Group, "تعذر تحميل قائمة الطلاب", usersState.message)
+        is UiState.Error -> EmptyAcademicState(Icons.Rounded.Group, "تعذر تحميل قائمة المستخدمين", usersState.message)
         is UiState.Success -> {
-            val users = usersState.data.sortedBy { it.verificationStatus != VerificationStatus.PENDING }
-            if (users.isEmpty()) {
-                EmptyAcademicState(
-                    Icons.Rounded.Group,
-                    "لا توجد طلبات انتساب حاليًا",
-                    "عندما يسجل الطلاب بياناتهم الأكاديمية ستظهر طلباتهم هنا للمراجعة والاعتماد."
-                )
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(users, key = { it.uid }) { user ->
+            val filteredUsers = remember(usersState.data, userFilter) {
+                usersState.data
+                    .filter { user ->
+                        when (userFilter) {
+                            AdminUserFilter.ALL -> true
+                            AdminUserFilter.PENDING -> user.verificationStatus == VerificationStatus.PENDING
+                            AdminUserFilter.STAFF -> user.role == UserRole.DEPARTMENT_HEAD || user.role == UserRole.DEAN
+                            AdminUserFilter.STUDENTS -> user.role == UserRole.STUDENT
+                        }
+                    }
+                    .sortedWith(
+                        compareBy<UserProfile>(
+                            { it.verificationStatus != VerificationStatus.PENDING },
+                            { it.role == UserRole.STUDENT },
+                            { it.displayName }
+                        )
+                    )
+            }
+
+            LazyColumn(
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (actor.canManageDepartment(activeDeptId)) {
+                    item {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("كشف الطلاب المستورد: ${roster.size} سجل", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        text = "مرتبطون بحسابات: ${roster.count { it.boundUid.isNotBlank() }}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Button(
+                                    onClick = onOpenStudentImport,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.testTag("students_tab_import_excel")
+                                ) {
+                                    Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("استيراد Excel")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (changeRequests.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = "طلبات تعديل الانتساب / المجموعة (${changeRequests.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    items(changeRequests, key = { "req_${it.id}" }) { req ->
+                        val reqDeptName = departments.firstOrNull { it.id == req.requestedDepartmentId }?.nameAr ?: req.requestedDepartmentId
+                        val reqMajorName = majors.firstOrNull { it.id == req.requestedMajorId }?.nameAr ?: req.requestedMajorId
+                        val reqGroupName = studyGroups.firstOrNull { it.id == req.requestedGroupId }?.nameAr ?: req.requestedGroupId.ifBlank { "بدون مجموعة" }
+                        val canApproveReq = (actor.canManageDepartment(req.currentDepartmentId) || actor.canManageDepartment(req.requestedDepartmentId)) &&
+                            (req.requestedDepartmentId == req.currentDepartmentId || actor.isSystemAdmin)
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("${req.studentName} (${req.currentStudentNumber} ← ${req.requestedStudentNumber})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "المطلوب: $reqDeptName • $reqMajorName • $reqGroupName • ${req.requestedAcademicYear.arabicLabel}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text("السبب: ${req.reason}", style = MaterialTheme.typography.bodySmall)
+                                if (canApproveReq) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                        Button(
+                                            onClick = { onReviewAffiliationRequest(req, AffiliationRequestStatus.APPROVED, "معتمد إداريًا") },
+                                            modifier = Modifier.weight(1f).testTag("approve_aff_req_${req.id}")
+                                        ) { Text("اعتماد الطلب") }
+                                        OutlinedButton(
+                                            onClick = { onReviewAffiliationRequest(req, AffiliationRequestStatus.REJECTED, "مرفوض من الإدارة") },
+                                            modifier = Modifier.weight(1f).testTag("reject_aff_req_${req.id}")
+                                        ) { Text("رفض") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(availableFilters, key = { it.name }) { filter ->
+                            FilterChip(
+                                selected = userFilter == filter,
+                                onClick = { userFilter = filter },
+                                label = { Text(filter.arabicLabel) },
+                                modifier = Modifier.testTag("admin_user_filter_${filter.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
+                if (filteredUsers.isEmpty()) {
+                    item {
+                        EmptyAcademicState(
+                            Icons.Rounded.Group,
+                            "لا توجد حسابات مطابقة",
+                            "عند تسجيل الطلاب أو استيرادهم ستظهر بياناتهم هنا."
+                        )
+                    }
+                } else {
+                    items(filteredUsers, key = { it.uid }) { user ->
                         val deptName = departments.firstOrNull { it.id == user.departmentId }?.nameAr ?: user.departmentId
                         val majorName = majors.firstOrNull { it.id == user.majorId }?.nameAr ?: user.majorId
+                        val groupName = studyGroups.firstOrNull { it.id == user.groupId }?.nameAr
+                            ?: user.groupId.ifBlank { "—" }
+                        val canAssignRole = (actor.isSystemAdmin && user.uid != actor.uid && user.role != UserRole.SYSTEM_ADMIN) ||
+                            (actor.isDean && actor.canManageDepartmentHeads && user.uid != actor.uid &&
+                                user.role in listOf(UserRole.STUDENT, UserRole.DEPARTMENT_HEAD) &&
+                                actor.canManageDepartmentHeadsIn(user.departmentId.ifBlank { activeDeptId }))
+
                         Card(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                             shape = RoundedCornerShape(18.dp),
@@ -407,22 +699,17 @@ private fun AdminStudentsTab(
                                 }
 
                                 Text(
-                                    text = "$deptName • $majorName • ${user.academicYear.arabicLabel}",
+                                    text = "$deptName • $majorName • $groupName • ${user.academicYear.arabicLabel}",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary
                                 )
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (user.role == UserRole.STUDENT && actor.canManageDepartment(user.departmentId)) {
                                         if (user.verificationStatus != VerificationStatus.APPROVED) {
                                             Button(
                                                 onClick = { onReviewStudent(user, VerificationStatus.APPROVED) },
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .testTag("approve_student_${user.uid}")
+                                                modifier = Modifier.weight(1f).testTag("approve_student_${user.uid}")
                                             ) {
                                                 Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(modifier = Modifier.width(4.dp))
@@ -450,14 +737,14 @@ private fun AdminStudentsTab(
                                             }
                                         }
                                     }
-                                    if (actor.isSystemAdmin && user.uid != actor.uid) {
+                                    if (canAssignRole) {
                                         OutlinedButton(
                                             onClick = { onOpenRoleDialog(user) },
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier.weight(1f).testTag("assign_role_${user.uid}")
                                         ) {
                                             Icon(Icons.Rounded.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(4.dp))
-                                            Text("الدور")
+                                            Text("تعديل الصلاحية")
                                         }
                                     }
                                 }
@@ -473,17 +760,24 @@ private fun AdminStudentsTab(
 @Composable
 private fun AdminGovernanceTab(
     profile: UserProfile,
+    activeDeptId: String,
     auditLogsState: UiState<List<AuditLogEntry>>,
+    importBatchesState: UiState<List<ImportBatchRecord>>,
     departments: List<Department>,
     majors: List<Major>,
+    studyGroups: List<StudyGroup>,
     onShowAddDept: () -> Unit,
-    onShowAddMajor: () -> Unit
+    onShowAddMajor: () -> Unit,
+    onShowAddGroup: () -> Unit
 ) {
+    val canManageDeptStructure = profile.isSystemAdmin || profile.canManageDepartment(activeDeptId)
+    val batches = (importBatchesState as? UiState.Success)?.data.orEmpty()
+
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (profile.isSystemAdmin) {
+        if (canManageDeptStructure) {
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -496,16 +790,24 @@ private fun AdminGovernanceTab(
                     ) {
                         Text("إدارة الهيكل الأكاديمي المرجعي", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            text = "الأقسام الحالية: ${departments.size} • التخصصات الحالية: ${majors.size}",
+                            text = "الأقسام: ${departments.size} • التخصصات: ${majors.size} • المجموعات: ${studyGroups.size}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(onClick = onShowAddDept, modifier = Modifier.weight(1f)) {
-                                Text("إضافة قسم")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (profile.isSystemAdmin) {
+                                Button(onClick = onShowAddDept, modifier = Modifier.weight(1f)) {
+                                    Text("إضافة قسم")
+                                }
                             }
                             OutlinedButton(onClick = onShowAddMajor, modifier = Modifier.weight(1f)) {
                                 Text("إضافة تخصص")
+                            }
+                            OutlinedButton(
+                                onClick = onShowAddGroup,
+                                modifier = Modifier.weight(1f).testTag("add_study_group_button")
+                            ) {
+                                Text("مجموعة A/B")
                             }
                         }
                     }
@@ -513,9 +815,33 @@ private fun AdminGovernanceTab(
             }
         }
 
-        item {
-            Text("سجل التدقيق الإداري", style = MaterialTheme.typography.titleMedium)
+        if (batches.isNotEmpty()) {
+            item { Text("سجل عمليات الاستيراد (${batches.size})", style = MaterialTheme.typography.titleMedium) }
+            items(batches.take(5), key = { "imp_${it.id}" }) { batch ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "${if (batch.importType == "STUDENT_ROSTER") "كشف طلاب" else "جدول محاضرات"}: ${batch.fileName}",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = "بواسطة ${batch.uploadedByName} • تم: ${batch.createdCount + batch.updatedCount} • تخطي: ${batch.skippedCount} • أخطاء: ${batch.failedCount}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
         }
+
+        item { Text("سجل التدقيق الإداري", style = MaterialTheme.typography.titleMedium) }
 
         when (auditLogsState) {
             is UiState.Loading -> item {
@@ -532,7 +858,7 @@ private fun AdminGovernanceTab(
                         EmptyAcademicState(
                             Icons.Rounded.History,
                             "لا توجد عمليات مسجلة بعد",
-                            "يتم توثيق عمليات النشر والتعديل واعتماد الطلاب تلقائيًا."
+                            "يتم توثيق عمليات النشر والاستيراد واعتماد الطلاب تلقائيًا."
                         )
                     }
                 } else {
@@ -559,155 +885,4 @@ private fun AdminGovernanceTab(
             }
         }
     }
-}
-
-@Composable
-private fun RoleAssignmentDialog(
-    targetUser: UserProfile,
-    departments: List<Department>,
-    onDismiss: () -> Unit,
-    onConfirm: (UserRole, VerificationStatus, List<String>) -> Unit
-) {
-    var selectedRole by remember {
-        mutableStateOf(
-            if (targetUser.role == UserRole.SYSTEM_ADMIN) UserRole.DEPARTMENT_HEAD else targetUser.role
-        )
-    }
-    val selectedDepts = remember {
-        mutableStateListOf<String>().apply { addAll(targetUser.assignedDepartmentIds) }
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("تحديد صلاحية ${targetUser.displayName}") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                listOf(UserRole.STUDENT, UserRole.DEPARTMENT_HEAD).forEach { role ->
-                    FilterChip(
-                        selected = selectedRole == role,
-                        onClick = { selectedRole = role },
-                        label = { Text(role.arabicLabel) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                Text(
-                    text = "ملاحظة: ترقية مشرف النظام تتم عبر الخادم الموثوق فقط (Admin SDK).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (selectedRole == UserRole.DEPARTMENT_HEAD) {
-                    Text("الأقسام المسندة:", style = MaterialTheme.typography.labelLarge)
-                    departments.forEach { dept ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(
-                                checked = dept.id in selectedDepts,
-                                onCheckedChange = { checked ->
-                                    if (checked) selectedDepts.add(dept.id)
-                                    else selectedDepts.remove(dept.id)
-                                }
-                            )
-                            Text(dept.nameAr, style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    onConfirm(selectedRole, VerificationStatus.APPROVED, selectedDepts.toList())
-                }
-            ) { Text("حفظ") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("إلغاء") }
-        }
-    )
-}
-
-@Composable
-private fun AddDepartmentDialog(
-    colleges: List<College>,
-    onDismiss: () -> Unit,
-    onConfirm: (String, String, String) -> Unit
-) {
-    var selectedCollegeId by remember { mutableStateOf(colleges.firstOrNull()?.id.orEmpty()) }
-    var nameAr by remember { mutableStateOf("") }
-    var code by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("إضافة قسم أكاديمي جديد") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                colleges.forEach { col ->
-                    FilterChip(
-                        selected = selectedCollegeId == col.id,
-                        onClick = { selectedCollegeId = col.id },
-                        label = { Text(col.nameAr) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                OutlinedTextField(
-                    value = nameAr,
-                    onValueChange = { nameAr = it },
-                    label = { Text("اسم القسم بالعربية") },
-                    singleLine = true
-                )
-                OutlinedTextField(
-                    value = code,
-                    onValueChange = { code = it },
-                    label = { Text("رمز القسم (مثال: CS)") },
-                    singleLine = true
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(selectedCollegeId, nameAr, code) }) { Text("إضافة") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("إلغاء") }
-        }
-    )
-}
-
-@Composable
-private fun AddMajorDialog(
-    departments: List<Department>,
-    onDismiss: () -> Unit,
-    onConfirm: (Department, String) -> Unit
-) {
-    var selectedDept by remember { mutableStateOf(departments.firstOrNull()) }
-    var nameAr by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("إضافة تخصص جديد") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                departments.forEach { dept ->
-                    FilterChip(
-                        selected = selectedDept?.id == dept.id,
-                        onClick = { selectedDept = dept },
-                        label = { Text(dept.nameAr) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                OutlinedTextField(
-                    value = nameAr,
-                    onValueChange = { nameAr = it },
-                    label = { Text("اسم التخصص بالعربية") },
-                    singleLine = true
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { selectedDept?.let { onConfirm(it, nameAr) } }
-            ) { Text("إضافة") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("إلغاء") }
-        }
-    )
 }

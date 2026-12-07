@@ -1,11 +1,13 @@
 package com.example.data.repository
 
 import com.example.data.remote.dto.AuditLogDto
+import com.example.data.remote.dto.NotificationDispatchLogDto
 import com.example.data.remote.dto.NotificationDto
 import com.example.data.util.OperationType
 import com.example.data.util.handleFirestoreError
 import com.example.data.util.unwrapFirestoreError
 import com.example.domain.model.AuditLogEntry
+import com.example.domain.model.NotificationDispatchLog
 import com.example.domain.model.PostCategory
 import com.example.domain.model.TargetedNotification
 import com.example.domain.model.UserProfile
@@ -149,15 +151,45 @@ class FirestoreNotificationRepository(
         )
     }
 
+    override fun observeNotificationDispatches(departmentId: String?): Flow<List<NotificationDispatchLog>> = flow {
+        val uid = auth.currentUser?.uid
+        if (uid.isNullOrBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val query = if (departmentId.isNullOrBlank()) {
+            db.collection("notification_dispatches")
+        } else {
+            db.collection("notification_dispatches").whereEqualTo("departmentId", departmentId)
+        }
+        emitAll(
+            query.snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        NotificationDispatchLogDto::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).map { it.toDomain() }.sortedByDescending { it.createdAtMillis }
+                }
+                .catch { error ->
+                    val unwrapped = unwrapFirestoreError(error)
+                    if (auth.currentUser?.uid == uid) {
+                        handleFirestoreError(unwrapped, OperationType.LIST, "notification_dispatches")
+                    }
+                    throw unwrapped
+                }
+        )
+    }
+
     override suspend fun createTargetedNotification(
         postId: String,
         title: String,
         body: String,
         category: PostCategory,
         departmentId: String,
+        groupId: String,
         audienceKey: String,
         createdByUid: String
-    ): Result<Unit> = try {
+    ): Result<String> = try {
         val uid = requireUserId()
         check(uid == createdByUid)
         val docRef = db.collection("notifications").document()
@@ -168,8 +200,40 @@ class FirestoreNotificationRepository(
                 "body" to body.take(400),
                 "category" to category.name,
                 "departmentId" to departmentId,
+                "groupId" to groupId,
                 "audienceKey" to audienceKey,
                 "createdByUid" to uid,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(docRef.id)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.CREATE, "notifications")
+        Result.failure(e)
+    }
+
+    override suspend fun recordNotificationDispatchLog(log: NotificationDispatchLog): Result<Unit> = try {
+        val uid = requireUserId()
+        check(uid == log.dispatchedByUid)
+        val docRef = if (log.id.isBlank()) {
+            db.collection("notification_dispatches").document()
+        } else {
+            db.collection("notification_dispatches").document(log.id)
+        }
+        docRef.set(
+            mapOf(
+                "notificationId" to log.notificationId,
+                "postId" to log.postId,
+                "departmentId" to log.departmentId,
+                "groupId" to log.groupId,
+                "audienceKey" to log.audienceKey,
+                "targetedCount" to log.targetedCount.toLong(),
+                "successCount" to log.successCount.toLong(),
+                "failureCount" to log.failureCount.toLong(),
+                "summary" to log.summary.take(400),
+                "dispatchedByUid" to uid,
                 "createdAt" to FieldValue.serverTimestamp()
             )
         ).await()
@@ -177,7 +241,7 @@ class FirestoreNotificationRepository(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        handleFirestoreError(e, OperationType.CREATE, "notifications")
+        handleFirestoreError(e, OperationType.CREATE, "notification_dispatches")
         Result.failure(e)
     }
 
@@ -242,7 +306,9 @@ class FirestoreAuditLogRepository(
         departmentId: String,
         targetType: String,
         targetId: String,
-        summary: String
+        summary: String,
+        outcome: String,
+        scope: String
     ): Result<Unit> = try {
         val uid = auth.currentUser?.uid
             ?: throw IllegalStateException("User must be signed in before writing audit logs.")
@@ -256,6 +322,8 @@ class FirestoreAuditLogRepository(
                 "targetType" to targetType.take(40),
                 "targetId" to targetId.take(128),
                 "summary" to summary.take(400),
+                "outcome" to outcome.take(40),
+                "scope" to scope.take(160),
                 "createdAt" to FieldValue.serverTimestamp()
             )
         ).await()

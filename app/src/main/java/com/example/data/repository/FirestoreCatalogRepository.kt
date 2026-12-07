@@ -3,12 +3,14 @@ package com.example.data.repository
 import com.example.data.remote.dto.CollegeDto
 import com.example.data.remote.dto.DepartmentDto
 import com.example.data.remote.dto.MajorDto
+import com.example.data.remote.dto.StudyGroupDto
 import com.example.data.util.OperationType
 import com.example.data.util.handleFirestoreError
 import com.example.data.util.unwrapFirestoreError
 import com.example.domain.model.College
 import com.example.domain.model.Department
 import com.example.domain.model.Major
+import com.example.domain.model.StudyGroup
 import com.example.domain.repository.AcademicCatalogRepository
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -20,8 +22,8 @@ import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
@@ -120,9 +122,39 @@ class FirestoreCatalogRepository(
         )
     }
 
+    override fun observeStudyGroups(includeInactive: Boolean): Flow<List<StudyGroup>> = flow {
+        val uid = auth.currentUser?.uid
+        if (uid.isNullOrBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val baseQuery = if (includeInactive) {
+            db.collection("study_groups")
+        } else {
+            db.collection("study_groups").whereEqualTo("active", true)
+        }
+        emitAll(
+            baseQuery.snapshots()
+                .map { snapshot ->
+                    val items = snapshot.toObjects(
+                        StudyGroupDto::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).map { it.toDomain() }.sortedBy { it.sortOrder }
+                    items.ifEmpty { DefaultAcademicCatalog.studyGroups }
+                }
+                .catch { error ->
+                    val unwrapped = unwrapFirestoreError(error)
+                    if (auth.currentUser?.uid == uid) {
+                        handleFirestoreError(unwrapped, OperationType.LIST, "study_groups")
+                    }
+                    throw unwrapped
+                }
+        )
+    }
+
     override suspend fun seedInitialCatalogIfEmpty(): Result<Unit> = try {
-        val existing = db.collection("colleges").limit(1).get().await()
-        if (existing.isEmpty) {
+        val existingColleges = db.collection("colleges").limit(1).get().await()
+        if (existingColleges.isEmpty) {
             val batch = db.batch()
             DefaultAcademicCatalog.colleges.forEach { college ->
                 batch.set(db.collection("colleges").document(college.id), CollegeDto.toCreateMap(college))
@@ -133,7 +165,19 @@ class FirestoreCatalogRepository(
             DefaultAcademicCatalog.majors.forEach { major ->
                 batch.set(db.collection("majors").document(major.id), MajorDto.toCreateMap(major))
             }
+            DefaultAcademicCatalog.studyGroups.forEach { group ->
+                batch.set(db.collection("study_groups").document(group.id), StudyGroupDto.toCreateMap(group))
+            }
             batch.commit().await()
+        } else {
+            val existingGroups = db.collection("study_groups").limit(1).get().await()
+            if (existingGroups.isEmpty) {
+                val groupBatch = db.batch()
+                DefaultAcademicCatalog.studyGroups.forEach { group ->
+                    groupBatch.set(db.collection("study_groups").document(group.id), StudyGroupDto.toCreateMap(group))
+                }
+                groupBatch.commit().await()
+            }
         }
         Result.success(Unit)
     } catch (e: CancellationException) {
@@ -218,6 +262,33 @@ class FirestoreCatalogRepository(
         handleFirestoreError(e, OperationType.WRITE, "majors/${major.id}")
         Result.failure(e)
     }
+
+    override suspend fun saveStudyGroup(studyGroup: StudyGroup): Result<Unit> = try {
+        val docRef = if (studyGroup.id.isBlank()) db.collection("study_groups").document() else db.collection("study_groups").document(studyGroup.id)
+        val exists = studyGroup.id.isNotBlank() && docRef.get().await().exists()
+        if (exists) {
+            docRef.update(
+                mapOf(
+                    "collegeId" to studyGroup.collegeId,
+                    "departmentId" to studyGroup.departmentId,
+                    "majorId" to studyGroup.majorId,
+                    "nameAr" to studyGroup.nameAr,
+                    "code" to studyGroup.code,
+                    "active" to studyGroup.active,
+                    "sortOrder" to studyGroup.sortOrder.toLong(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } else {
+            docRef.set(StudyGroupDto.toCreateMap(studyGroup)).await()
+        }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.WRITE, "study_groups/${studyGroup.id}")
+        Result.failure(e)
+    }
 }
 
 object DefaultAcademicCatalog {
@@ -237,5 +308,12 @@ object DefaultAcademicCatalog {
         Major("major_bis", "col_eng", "dept_is", "نظم المعلومات الإدارية", "Business Information Systems", true, 3),
         Major("major_sec", "col_eng", "dept_ce", "الأمن السيبراني والشبكات", "Cybersecurity & Networks", true, 4),
         Major("major_mgt", "col_sci", "dept_ba", "الإدارة الرقمية", "Digital Management", true, 5)
+    )
+    val studyGroups = listOf(
+        StudyGroup("grp_cs_a", "col_eng", "dept_cs", "", "المجموعة A", "A", true, 1),
+        StudyGroup("grp_cs_b", "col_eng", "dept_cs", "", "المجموعة B", "B", true, 2),
+        StudyGroup("grp_is_a", "col_eng", "dept_is", "", "المجموعة A", "A", true, 3),
+        StudyGroup("grp_ce_a", "col_eng", "dept_ce", "", "المجموعة A", "A", true, 4),
+        StudyGroup("grp_ba_a", "col_sci", "dept_ba", "", "المجموعة A", "A", true, 5)
     )
 }

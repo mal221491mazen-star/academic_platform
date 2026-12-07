@@ -36,6 +36,7 @@ data class AcademicTask(
     val collegeId: String,
     val departmentId: String,
     val majorId: String,
+    val groupId: String = "",
     val academicYear: AcademicYear,
     val audienceKey: String,
     val dueAtMillis: Long,

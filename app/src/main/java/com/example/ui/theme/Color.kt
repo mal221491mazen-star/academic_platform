@@ -2,26 +2,26 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Flutter Material 3 Academic Blue-Teal & Crisp Surface Palette
-val DeepAcademicTeal = Color(0xFF0B57D0)
-val AcademicTealLight = Color(0xFF1B72E8)
-val AcademicTealContainer = Color(0xFFD3E3FD)
-val OnAcademicTealContainer = Color(0xFF041E49)
+// Deep Academic Teal, Warm Gold & Sandstone Surface Palette
+val DeepAcademicTeal = Color(0xFF0D4051)
+val AcademicTealLight = Color(0xFF175D73)
+val AcademicTealContainer = Color(0xFFCFEBF2)
+val OnAcademicTealContainer = Color(0xFF05242E)
 
-val WarmGold = Color(0xFF00897B)
-val WarmGoldSoft = Color(0xFFD0F0EC)
-val OnWarmGoldContainer = Color(0xFF003731)
+val WarmGold = Color(0xFFC4881A)
+val WarmGoldSoft = Color(0xFFFAEBCA)
+val OnWarmGoldContainer = Color(0xFF3E2900)
 
-val AcademicTerracotta = Color(0xFFD9534F)
-val TerracottaContainer = Color(0xFFFDE8E7)
-val OnTerracottaContainer = Color(0xFF5A1614)
+val AcademicTerracotta = Color(0xFFC84B31)
+val TerracottaContainer = Color(0xFFFCE6E1)
+val OnTerracottaContainer = Color(0xFF4F160A)
 
-val SandstoneBackground = Color(0xFFF4F6FA)
+val SandstoneBackground = Color(0xFFF7F5F0)
 val SandstoneSurface = Color(0xFFFFFFFF)
-val SandstoneSurfaceVariant = Color(0xFFEAEFF7)
-val OnSandstone = Color(0xFF111827)
-val OnSandstoneMuted = Color(0xFF5F6B7A)
-val OutlineSandstone = Color(0xFFDCE3EE)
+val SandstoneSurfaceVariant = Color(0xFFEDEAE2)
+val OnSandstone = Color(0xFF171D1F)
+val OnSandstoneMuted = Color(0xFF5A6569)
+val OutlineSandstone = Color(0xFFDDD6C9)
 
 // Dark mode equivalents (retained for compatibility)
 val DarkBackground = Color(0xFF0B181D)
@@ -45,13 +45,13 @@ val StatusPendingBg = Color(0xFFFFF4DC)
 val StatusPendingFg = Color(0xFF9A5B00)
 val StatusRejectedBg = Color(0xFFFDE8E7)
 val StatusRejectedFg = Color(0xFFB42318)
-val StatusNeutralBg = Color(0xFFEDF2F7)
-val StatusNeutralFg = Color(0xFF475569)
+val StatusNeutralBg = Color(0xFFEDEAE2)
+val StatusNeutralFg = Color(0xFF4B565A)
 
 // Schedule session colors
-val LectureBg = Color(0xFFDCEBFF)
-val LectureFg = Color(0xFF0B57D0)
+val LectureBg = Color(0xFFD4ECF2)
+val LectureFg = Color(0xFF0D4051)
 val LabBg = Color(0xFFDDF5EB)
 val LabFg = Color(0xFF0F7B47)
-val TutorialBg = Color(0xFFFFF3DA)
+val TutorialBg = Color(0xFFFAEBCA)
 val TutorialFg = Color(0xFF9A5B00)

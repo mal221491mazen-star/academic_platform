@@ -58,6 +58,8 @@ fun VerificationPendingScreen(
     val collegeName = catalogData.colleges.firstOrNull { it.id == profile.collegeId }?.nameAr ?: profile.collegeId
     val deptName = catalogData.departments.firstOrNull { it.id == profile.departmentId }?.nameAr ?: profile.departmentId
     val majorName = catalogData.majors.firstOrNull { it.id == profile.majorId }?.nameAr ?: profile.majorId
+    val groupName = catalogData.studyGroups.firstOrNull { it.id == profile.groupId }?.nameAr
+        ?: profile.groupId.ifBlank { "غير محدد" }
 
     val (icon, headline, description) = when (profile.verificationStatus) {
         VerificationStatus.PENDING -> Triple(
@@ -165,11 +167,12 @@ fun VerificationPendingScreen(
                         ProfileDetailRow("الكلية", collegeName)
                         ProfileDetailRow("القسم", deptName)
                         ProfileDetailRow("التخصص", majorName)
+                        ProfileDetailRow("المجموعة الدراسية", groupName)
                         ProfileDetailRow("السنة الدراسية", profile.academicYear.arabicLabel)
                     }
                 }
 
-                if (profile.verificationStatus != VerificationStatus.SUSPENDED) {
+                if (profile.verificationStatus != VerificationStatus.SUSPENDED && !profile.isIdentityLockedForStudentEdit()) {
                     Button(
                         onClick = onEditAffiliation,
                         shape = RoundedCornerShape(14.dp),
@@ -180,7 +183,20 @@ fun VerificationPendingScreen(
                     ) {
                         Icon(Icons.Rounded.Edit, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("تعديل بيانات الانتساب")
+                        Text("تعديل بيانات الانتساب أو التحقق برمز التفعيل")
+                    }
+                } else if (profile.isIdentityLockedForStudentEdit()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "تم ربط الانتساب بالسجل المعتمد ولا يمكن تعديله مباشرة. تواصل مع رئيس القسم إذا احتجت لتغيير البيانات.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(12.dp)
+                        )
                     }
                 }
 

@@ -4,6 +4,7 @@ import androidx.annotation.Keep
 import com.example.domain.model.College
 import com.example.domain.model.Department
 import com.example.domain.model.Major
+import com.example.domain.model.StudyGroup
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.FieldValue
@@ -109,6 +110,46 @@ data class MajorDto(
             "nameEn" to major.nameEn,
             "active" to major.active,
             "sortOrder" to major.sortOrder.toLong(),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class StudyGroupDto(
+    @DocumentId val id: String = "",
+    val collegeId: String = "",
+    val departmentId: String = "",
+    val majorId: String = "",
+    val nameAr: String = "",
+    val code: String = "",
+    val active: Boolean = true,
+    val sortOrder: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toDomain(): StudyGroup = StudyGroup(
+        id = id,
+        collegeId = collegeId,
+        departmentId = departmentId,
+        majorId = majorId,
+        nameAr = nameAr,
+        code = code,
+        active = active,
+        sortOrder = sortOrder.toInt()
+    )
+
+    companion object {
+        fun toCreateMap(group: StudyGroup): Map<String, Any> = mapOf(
+            "collegeId" to group.collegeId,
+            "departmentId" to group.departmentId,
+            "majorId" to group.majorId,
+            "nameAr" to group.nameAr,
+            "code" to group.code,
+            "active" to group.active,
+            "sortOrder" to group.sortOrder.toLong(),
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )

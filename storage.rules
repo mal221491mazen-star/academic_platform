@@ -68,10 +68,10 @@ service firebase.storage {
       return firestoreDoc('staff_roles/' + request.auth.uid).data;
     }
 
-    function hasDeptHeadClaim(deptId) {
+    function hasStaffClaimForDept(expectedRole, deptId) {
       return isSignedIn() &&
              'role' in request.auth.token &&
-             request.auth.token.role == 'DEPARTMENT_HEAD' &&
+             request.auth.token.role == expectedRole &&
              'assignedDepartmentIds' in request.auth.token &&
              request.auth.token.assignedDepartmentIds is list &&
              (deptId in request.auth.token.assignedDepartmentIds);
@@ -80,7 +80,7 @@ service firebase.storage {
     function isDeptHeadForDept(deptId) {
       return isSignedIn() &&
              isValidId(deptId) && (
-               hasDeptHeadClaim(deptId) ||
+               hasStaffClaimForDept('DEPARTMENT_HEAD', deptId) ||
                (hasStaffRoleDoc() &&
                 staffRoleData().active == true &&
                 staffRoleData().role == 'DEPARTMENT_HEAD' &&
@@ -88,13 +88,28 @@ service firebase.storage {
              );
     }
 
+    function isDeanForDept(deptId) {
+      return isSignedIn() &&
+             isValidId(deptId) && (
+               hasStaffClaimForDept('DEAN', deptId) ||
+               (hasStaffRoleDoc() &&
+                staffRoleData().active == true &&
+                staffRoleData().role == 'DEAN' &&
+                (deptId in staffRoleData().assignedDepartmentIds))
+             );
+    }
+
+    function canViewDept(deptId) {
+      return isSystemAdmin() || isDeptHeadForDept(deptId) || isDeanForDept(deptId);
+    }
+
     function isApprovedStaff() {
       return isSystemAdmin() ||
              (isSignedIn() && (
-               ('role' in request.auth.token && request.auth.token.role == 'DEPARTMENT_HEAD') ||
+               ('role' in request.auth.token && request.auth.token.role in ['DEPARTMENT_HEAD', 'DEAN']) ||
                (hasStaffRoleDoc() &&
                 staffRoleData().active == true &&
-                staffRoleData().role == 'DEPARTMENT_HEAD')
+                staffRoleData().role in ['DEPARTMENT_HEAD', 'DEAN'])
              ));
     }
 
@@ -106,6 +121,12 @@ service firebase.storage {
       return firestoreDoc('users/' + request.auth.uid).data;
     }
 
+    function userGroupId() {
+      return ('groupId' in currentUserData() && currentUserData().groupId is string)
+             ? currentUserData().groupId
+             : '';
+    }
+
     function isApprovedMember() {
       return isSignedIn() &&
              hasUserDoc() &&
@@ -114,11 +135,19 @@ service firebase.storage {
     }
 
     function studentAudienceKeys() {
+      let dept = currentUserData().departmentId;
+      let major = currentUserData().majorId;
+      let grp = userGroupId();
+      let yr = currentUserData().academicYear;
       return [
-        'dept:' + currentUserData().departmentId,
-        'dept:' + currentUserData().departmentId + '|major:' + currentUserData().majorId,
-        'dept:' + currentUserData().departmentId + '|year:' + currentUserData().academicYear,
-        'dept:' + currentUserData().departmentId + '|major:' + currentUserData().majorId + '|year:' + currentUserData().academicYear
+        'dept:' + dept,
+        'dept:' + dept + '|year:' + yr,
+        'dept:' + dept + '|major:' + major,
+        'dept:' + dept + '|major:' + major + '|year:' + yr,
+        'dept:' + dept + '|group:' + grp,
+        'dept:' + dept + '|group:' + grp + '|year:' + yr,
+        'dept:' + dept + '|major:' + major + '|group:' + grp,
+        'dept:' + dept + '|major:' + major + '|group:' + grp + '|year:' + yr
       ];
     }
 
@@ -177,8 +206,7 @@ service firebase.storage {
                           isValidId(departmentId) &&
                           isValidId(regulationId) &&
                           isValidPdfFileName(fileName) && (
-                            isSystemAdmin() ||
-                            isDeptHeadForDept(departmentId) ||
+                            canViewDept(departmentId) ||
                             (isApprovedMember() &&
                              currentUserData().departmentId == departmentId &&
                              firestoreExists('regulations/' + regulationId) &&
@@ -209,8 +237,7 @@ service firebase.storage {
                           isValidId(departmentId) &&
                           isValidId(postId) &&
                           isValidAttachmentFileName(fileName) && (
-                            isSystemAdmin() ||
-                            isDeptHeadForDept(departmentId) ||
+                            canViewDept(departmentId) ||
                             (isApprovedMember() &&
                              firestoreExists('posts/' + postId) &&
                              firestoreDoc('posts/' + postId).data.departmentId == departmentId &&
@@ -239,8 +266,7 @@ service firebase.storage {
                           isValidId(departmentId) &&
                           isValidId(taskId) &&
                           isValidAttachmentFileName(fileName) && (
-                            isSystemAdmin() ||
-                            isDeptHeadForDept(departmentId) ||
+                            canViewDept(departmentId) ||
                             (isApprovedMember() &&
                              firestoreExists('tasks/' + taskId) &&
                              firestoreDoc('tasks/' + taskId).data.departmentId == departmentId &&

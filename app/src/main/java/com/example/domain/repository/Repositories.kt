@@ -1,9 +1,13 @@
 package com.example.domain.repository
 
 import com.example.domain.model.AcademicYear
+import com.example.domain.model.AffiliationChangeRequest
+import com.example.domain.model.AffiliationRequestStatus
 import com.example.domain.model.College
 import com.example.domain.model.Department
+import com.example.domain.model.ImportBatchRecord
 import com.example.domain.model.Major
+import com.example.domain.model.NotificationDispatchLog
 import com.example.domain.model.PostAttachment
 import com.example.domain.model.PostCategory
 import com.example.domain.model.PostStatus
@@ -12,6 +16,9 @@ import com.example.domain.model.AcademicTask
 import com.example.domain.model.AuditLogEntry
 import com.example.domain.model.CourseScheduleEntry
 import com.example.domain.model.RegulationDocument
+import com.example.domain.model.StudentRosterEntry
+import com.example.domain.model.StudentVerificationMethod
+import com.example.domain.model.StudyGroup
 import com.example.domain.model.TargetedNotification
 import com.example.domain.model.UserProfile
 import com.example.domain.model.UserRole
@@ -22,6 +29,31 @@ data class AuthUserSession(
     val uid: String,
     val displayName: String,
     val email: String
+)
+
+sealed class RosterClaimOutcome {
+    data class BoundSuccess(
+        val rosterEntry: StudentRosterEntry,
+        val method: StudentVerificationMethod
+    ) : RosterClaimOutcome()
+
+    data class PendingManualReview(
+        val reasonAr: String,
+        val matchedEntry: StudentRosterEntry? = null
+    ) : RosterClaimOutcome()
+
+    data class ConflictBlocked(
+        val reasonAr: String
+    ) : RosterClaimOutcome()
+}
+
+data class BatchCommitOutcome(
+    val batchId: String,
+    val createdCount: Int,
+    val updatedCount: Int,
+    val skippedCount: Int,
+    val failedCount: Int,
+    val failedDetails: List<String> = emptyList()
 )
 
 interface AuthRepository {
@@ -35,10 +67,12 @@ interface AcademicCatalogRepository {
     fun observeColleges(includeInactive: Boolean = false): Flow<List<College>>
     fun observeDepartments(includeInactive: Boolean = false): Flow<List<Department>>
     fun observeMajors(includeInactive: Boolean = false): Flow<List<Major>>
+    fun observeStudyGroups(includeInactive: Boolean = false): Flow<List<StudyGroup>>
     suspend fun seedInitialCatalogIfEmpty(): Result<Unit>
     suspend fun saveCollege(college: College): Result<Unit>
     suspend fun saveDepartment(department: Department): Result<Unit>
     suspend fun saveMajor(major: Major): Result<Unit>
+    suspend fun saveStudyGroup(studyGroup: StudyGroup): Result<Unit>
 }
 
 interface UserProfileRepository {
@@ -52,6 +86,7 @@ interface UserProfileRepository {
         collegeId: String,
         departmentId: String,
         majorId: String,
+        groupId: String = "",
         academicYear: AcademicYear
     ): Result<Unit>
     suspend fun ensureBootstrappedAdminProfile(session: AuthUserSession): Result<Unit>
@@ -59,11 +94,20 @@ interface UserProfileRepository {
         targetUid: String,
         newStatus: VerificationStatus
     ): Result<Unit>
+    suspend fun updateAffiliationByStaff(
+        targetUid: String,
+        studentNumber: String,
+        majorId: String,
+        groupId: String,
+        academicYear: AcademicYear,
+        rosterBound: Boolean
+    ): Result<Unit>
     suspend fun assignRoleAndDepartments(
         targetUid: String,
         role: UserRole,
         verificationStatus: VerificationStatus,
-        assignedDepartmentIds: List<String>
+        assignedDepartmentIds: List<String>,
+        canManageDepartmentHeads: Boolean = false
     ): Result<Unit>
     suspend fun updateNotificationsEnabled(uid: String, enabled: Boolean): Result<Unit>
 }
@@ -80,7 +124,11 @@ interface PostRepository {
         newStatus: PostStatus,
         updatedByUid: String
     ): Result<Unit>
-    suspend fun seedInitialAnnouncementsIfEmpty(creatorUid: String, creatorName: String): Result<Unit>
+    suspend fun seedInitialAnnouncementsIfEmpty(
+        creatorUid: String,
+        creatorName: String,
+        departmentId: String? = null
+    ): Result<Unit>
 }
 
 interface NotificationRepository {
@@ -88,15 +136,18 @@ interface NotificationRepository {
     fun observeDepartmentNotifications(departmentId: String): Flow<List<TargetedNotification>>
     fun observeAllNotifications(): Flow<List<TargetedNotification>>
     fun observeReadNotificationIds(uid: String): Flow<Set<String>>
+    fun observeNotificationDispatches(departmentId: String?): Flow<List<NotificationDispatchLog>>
     suspend fun createTargetedNotification(
         postId: String,
         title: String,
         body: String,
         category: PostCategory,
         departmentId: String,
+        groupId: String = "",
         audienceKey: String,
         createdByUid: String
-    ): Result<Unit>
+    ): Result<String>
+    suspend fun recordNotificationDispatchLog(log: NotificationDispatchLog): Result<Unit>
     suspend fun markNotificationRead(uid: String, notificationId: String): Result<Unit>
 }
 
@@ -109,16 +160,25 @@ interface AuditLogRepository {
         departmentId: String,
         targetType: String,
         targetId: String,
-        summary: String
+        summary: String,
+        outcome: String = "SUCCESS",
+        scope: String = ""
     ): Result<Unit>
 }
 
 interface ScheduleRepository {
+    fun observeStudentSchedule(profile: UserProfile): Flow<List<CourseScheduleEntry>>
     fun observeDepartmentSchedule(departmentId: String, includeInactive: Boolean): Flow<List<CourseScheduleEntry>>
     fun observeAllSchedules(): Flow<List<CourseScheduleEntry>>
     suspend fun saveScheduleEntry(entry: CourseScheduleEntry, isNew: Boolean): Result<String>
+    suspend fun saveScheduleEntriesBatch(
+        creates: List<CourseScheduleEntry>,
+        updates: List<CourseScheduleEntry>,
+        actorUid: String,
+        batchId: String
+    ): Result<BatchCommitOutcome>
     suspend fun deleteScheduleEntry(scheduleId: String): Result<Unit>
-    suspend fun seedInitialScheduleIfEmpty(creatorUid: String): Result<Unit>
+    suspend fun seedInitialScheduleIfEmpty(creatorUid: String, departmentId: String? = null): Result<Unit>
 }
 
 interface RegulationRepository {
@@ -127,7 +187,7 @@ interface RegulationRepository {
     fun observeAllRegulations(): Flow<List<RegulationDocument>>
     suspend fun saveRegulation(regulation: RegulationDocument, isNew: Boolean): Result<String>
     suspend fun deleteRegulation(regulationId: String): Result<Unit>
-    suspend fun seedInitialRegulationsIfEmpty(creatorUid: String): Result<Unit>
+    suspend fun seedInitialRegulationsIfEmpty(creatorUid: String, departmentId: String? = null): Result<Unit>
 }
 
 interface TaskRepository {
@@ -137,5 +197,52 @@ interface TaskRepository {
     suspend fun setTaskCompleted(uid: String, taskId: String, completed: Boolean): Result<Unit>
     suspend fun saveTask(task: AcademicTask, isNew: Boolean): Result<String>
     suspend fun deleteTask(taskId: String): Result<Unit>
-    suspend fun seedInitialTasksIfEmpty(creatorUid: String, creatorName: String): Result<Unit>
+    suspend fun seedInitialTasksIfEmpty(
+        creatorUid: String,
+        creatorName: String,
+        departmentId: String? = null
+    ): Result<Unit>
+}
+
+interface RosterAndImportRepository {
+    fun observeDepartmentRoster(departmentId: String): Flow<List<StudentRosterEntry>>
+    fun observeAllRoster(): Flow<List<StudentRosterEntry>>
+    fun observeImportBatches(departmentId: String?): Flow<List<ImportBatchRecord>>
+    fun observeAffiliationChangeRequests(departmentId: String?): Flow<List<AffiliationChangeRequest>>
+    fun observeMyAffiliationChangeRequests(uid: String): Flow<List<AffiliationChangeRequest>>
+
+    suspend fun attemptRosterSelfBind(
+        session: AuthUserSession,
+        displayName: String,
+        studentNumber: String,
+        activationCode: String?
+    ): Result<RosterClaimOutcome>
+
+    suspend fun commitStudentRosterBatch(
+        entriesToUpsert: List<StudentRosterEntry>,
+        plainActivationCodesByStudentNumber: Map<String, String>,
+        departmentId: String,
+        fileName: String,
+        totalRows: Int,
+        skippedCount: Int,
+        preFailedCount: Int,
+        actorUid: String,
+        actorName: String,
+        batchId: String
+    ): Result<BatchCommitOutcome>
+
+    suspend fun recordScheduleImportBatch(
+        record: ImportBatchRecord
+    ): Result<Unit>
+
+    suspend fun submitAffiliationChangeRequest(
+        request: AffiliationChangeRequest
+    ): Result<String>
+
+    suspend fun reviewAffiliationChangeRequest(
+        request: AffiliationChangeRequest,
+        decision: AffiliationRequestStatus,
+        reviewerUid: String,
+        reviewNote: String
+    ): Result<Unit>
 }

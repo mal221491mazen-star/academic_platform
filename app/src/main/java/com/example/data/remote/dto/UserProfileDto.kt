@@ -22,8 +22,11 @@ data class UserProfileDto(
     val collegeId: String = "",
     val departmentId: String = "",
     val majorId: String = "",
+    val groupId: String = "",
     val academicYear: String = AcademicYear.YEAR_1.name,
     val assignedDepartmentIds: List<String> = emptyList(),
+    val canManageDepartmentHeads: Boolean = false,
+    val rosterBound: Boolean = false,
     val notificationsEnabled: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -37,8 +40,11 @@ data class UserProfileDto(
         collegeId = collegeId,
         departmentId = departmentId,
         majorId = majorId,
+        groupId = groupId,
         academicYear = AcademicYear.fromRaw(academicYear),
         assignedDepartmentIds = assignedDepartmentIds,
+        canManageDepartmentHeads = canManageDepartmentHeads,
+        rosterBound = rosterBound,
         notificationsEnabled = notificationsEnabled,
         createdAtMillis = createdAt?.toDate()?.time ?: 0L,
         updatedAtMillis = updatedAt?.toDate()?.time ?: 0L

@@ -42,6 +42,7 @@ data class CourseScheduleEntry(
     val collegeId: String,
     val departmentId: String,
     val majorId: String,
+    val groupId: String = "",
     val academicYear: AcademicYear,
     val dayOfWeek: WeekdayArabic,
     val startTime: String,
@@ -51,9 +52,12 @@ data class CourseScheduleEntry(
     val instructorName: String,
     val room: String,
     val sessionType: SessionType,
+    val academicTerm: String = "الفصل الحالي",
     val notes: String = "",
     val active: Boolean = true,
+    val importBatchId: String = "",
     val createdByUid: String = "",
+    val updatedByUid: String = "",
     val createdAtMillis: Long = 0L,
     val updatedAtMillis: Long = 0L
 )

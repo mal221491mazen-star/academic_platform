@@ -24,6 +24,7 @@ object AcademicNotificationHelper {
     const val EXTRA_POST_ID = "extra_post_id"
     const val EXTRA_OPEN_TAB = "extra_open_tab"
     const val TAB_TASKS = "TASKS"
+    const val TAB_SCHEDULE = "SCHEDULE"
 
     const val EXTRA_TASK_ID = "extra_task_id"
     const val EXTRA_TASK_TITLE = "extra_task_title"
@@ -87,7 +88,11 @@ object AcademicNotificationHelper {
         ensureChannel(context)
         val launchIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(EXTRA_POST_ID, notification.postId)
+            if (notification.category == com.example.domain.model.PostCategory.SCHEDULE) {
+                putExtra(EXTRA_OPEN_TAB, TAB_SCHEDULE)
+            } else {
+                putExtra(EXTRA_POST_ID, notification.postId)
+            }
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
@@ -96,10 +101,19 @@ object AcademicNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val publicFallback = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher_round)
+            .setContentTitle(context.getString(R.string.app_name))
+            .setContentText("تحديث أكاديمي جديد من القسم")
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
+
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher_round)
             .setContentTitle(notification.category.arabicLabel)
             .setContentText(notification.title)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicFallback)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
@@ -142,11 +156,20 @@ object AcademicNotificationHelper {
             append(")")
         }
 
+        val publicFallback = NotificationCompat.Builder(context, TASK_DEADLINE_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher_round)
+            .setContentTitle(context.getString(R.string.app_name))
+            .setContentText("تذكير بموعد تسليم أكاديمي")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .build()
+
         val builder = NotificationCompat.Builder(context, TASK_DEADLINE_CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher_round)
             .setContentTitle("تذكير بموعد تسليم خلال 24 ساعة")
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicFallback)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(contentIntent)

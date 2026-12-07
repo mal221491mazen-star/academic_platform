@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,24 +32,30 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Notes
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.School
+import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.TableRows
+import androidx.compose.material.icons.rounded.Tag
+import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.ViewAgenda
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -58,6 +66,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -65,6 +74,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -89,6 +99,7 @@ import com.example.domain.model.Major
 import com.example.domain.model.PostCategory
 import com.example.domain.model.PostStatus
 import com.example.domain.model.SessionType
+import com.example.domain.model.StudyGroup
 import com.example.domain.model.UserProfile
 import com.example.domain.model.WeekdayArabic
 import com.example.presentation.common.EmptyAcademicState
@@ -100,6 +111,7 @@ import kotlin.math.roundToInt
 
 private const val PROGRAM_FILTER_ALL = "__ALL_PROGRAMS__"
 private const val PROGRAM_FILTER_SHARED = "__SHARED_ONLY__"
+private const val GROUP_FILTER_ALL = "__ALL_GROUPS__"
 
 private enum class ScheduleViewMode(
     val arabicLabel: String,
@@ -116,16 +128,19 @@ fun ScheduleScreen(
     profile: UserProfile,
     departments: List<Department>,
     majors: List<Major>,
+    studyGroups: List<StudyGroup> = emptyList(),
     schedulesState: UiState<List<CourseScheduleEntry>>,
     postsState: UiState<List<AcademicPost>>,
     selectedManagementDeptId: String,
     isBusy: Boolean,
     onSelectDepartment: (String) -> Unit,
+    onOpenExcelImport: (() -> Unit)? = null,
     onSaveScheduleEntry: (
         existingId: String?,
         collegeId: String,
         departmentId: String,
         majorId: String,
+        groupId: String,
         academicYear: AcademicYear,
         dayOfWeek: WeekdayArabic,
         startTime: String,
@@ -135,6 +150,7 @@ fun ScheduleScreen(
         instructorName: String,
         room: String,
         sessionType: SessionType,
+        academicTerm: String,
         notes: String,
         onSaved: () -> Unit
     ) -> Unit,
@@ -146,7 +162,7 @@ fun ScheduleScreen(
     val activeDeptId = remember(profile, selectedManagementDeptId, departments) {
         when {
             profile.isSystemAdmin -> selectedManagementDeptId.ifBlank { profile.departmentId.ifBlank { departments.firstOrNull()?.id.orEmpty() } }
-            profile.isDepartmentHead -> selectedManagementDeptId.takeIf { it in profile.assignedDepartmentIds }
+            profile.isDean || profile.isDepartmentHead -> selectedManagementDeptId.takeIf { it in profile.assignedDepartmentIds }
                 ?: profile.assignedDepartmentIds.firstOrNull().orEmpty()
             else -> profile.departmentId
         }
@@ -155,8 +171,11 @@ fun ScheduleScreen(
     val deptMajors = remember(majors, activeDeptId) {
         majors.filter { it.departmentId == activeDeptId }
     }
+    val deptGroups = remember(studyGroups, activeDeptId) {
+        studyGroups.filter { it.departmentId == activeDeptId }
+    }
 
-    // Default to the student's own year & program when applicable, or ALL for staff
+    // Default to the student's own year, program & group when applicable, or ALL for staff
     var myScheduleOnly by remember(profile.uid) { mutableStateOf(!profile.isStaff) }
     var selectedYear by remember(profile.uid) {
         mutableStateOf(
@@ -168,6 +187,12 @@ fun ScheduleScreen(
         mutableStateOf(
             if (!profile.isStaff && profile.majorId.isNotBlank()) profile.majorId
             else PROGRAM_FILTER_ALL
+        )
+    }
+    var selectedGroupFilter by remember(profile.uid, activeDeptId) {
+        mutableStateOf(
+            if (!profile.isStaff && profile.groupId.isNotBlank()) profile.groupId
+            else GROUP_FILTER_ALL
         )
     }
     var selectedDay by remember { mutableStateOf<WeekdayArabic?>(null) }
@@ -191,6 +216,7 @@ fun ScheduleScreen(
         myScheduleOnly,
         selectedYear,
         selectedProgramFilter,
+        selectedGroupFilter,
         searchQuery,
         profile
     ) {
@@ -212,6 +238,12 @@ fun ScheduleScreen(
                 }
             }
 
+            val groupMatches = if (myScheduleOnly && !profile.isStaff) {
+                entry.groupId.isBlank() || profile.groupId.isBlank() || entry.groupId == profile.groupId
+            } else {
+                selectedGroupFilter == GROUP_FILTER_ALL || entry.groupId.isBlank() || entry.groupId == selectedGroupFilter
+            }
+
             val queryMatches = q.isEmpty() ||
                 entry.courseName.contains(q, ignoreCase = true) ||
                 entry.courseCode.contains(q, ignoreCase = true) ||
@@ -219,7 +251,7 @@ fun ScheduleScreen(
                 entry.room.contains(q, ignoreCase = true) ||
                 entry.dayOfWeek.arabicLabel.contains(q, ignoreCase = true)
 
-            yearMatches && programMatches && queryMatches
+            yearMatches && programMatches && groupMatches && queryMatches
         }
     }
 
@@ -275,9 +307,11 @@ fun ScheduleScreen(
                             if (enableMine) {
                                 selectedYear = profile.academicYear
                                 selectedProgramFilter = profile.majorId.ifBlank { PROGRAM_FILTER_ALL }
+                                selectedGroupFilter = profile.groupId.ifBlank { GROUP_FILTER_ALL }
                             } else {
                                 selectedYear = AcademicYear.ALL
                                 selectedProgramFilter = PROGRAM_FILTER_ALL
+                                selectedGroupFilter = GROUP_FILTER_ALL
                             }
                         },
                         onSelectToday = {
@@ -316,17 +350,20 @@ fun ScheduleScreen(
                     )
                 }
 
-                // Interactive Year & Program filter card
+                // Interactive Year, Program & Group filter card
                 item {
                     ScheduleFilterCard(
                         expanded = showFiltersPanel,
                         onToggleExpanded = { showFiltersPanel = !showFiltersPanel },
                         selectedYear = selectedYear,
                         selectedProgramFilter = selectedProgramFilter,
+                        selectedGroupFilter = selectedGroupFilter,
                         deptMajors = deptMajors,
+                        deptGroups = deptGroups,
                         hasCustomFilters = searchQuery.isNotBlank() ||
                             selectedYear != AcademicYear.ALL ||
                             selectedProgramFilter != PROGRAM_FILTER_ALL ||
+                            selectedGroupFilter != GROUP_FILTER_ALL ||
                             selectedDay != null,
                         onSelectYear = { year ->
                             myScheduleOnly = false
@@ -336,11 +373,16 @@ fun ScheduleScreen(
                             myScheduleOnly = false
                             selectedProgramFilter = programId
                         },
+                        onSelectGroup = { groupId ->
+                            myScheduleOnly = false
+                            selectedGroupFilter = groupId
+                        },
                         onResetFilters = {
                             myScheduleOnly = false
                             searchQuery = ""
                             selectedYear = AcademicYear.ALL
                             selectedProgramFilter = PROGRAM_FILTER_ALL
+                            selectedGroupFilter = GROUP_FILTER_ALL
                             selectedDay = null
                         }
                     )
@@ -352,6 +394,57 @@ fun ScheduleScreen(
                         selectedMode = viewMode,
                         onSelectMode = { viewMode = it }
                     )
+                }
+
+                if (profile.canManageDepartment(activeDeptId)) {
+                    item {
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            item {
+                                Button(
+                                    onClick = {
+                                        editingEntry = null
+                                        showEditorDialog = true
+                                    },
+                                    enabled = !isBusy,
+                                    modifier = Modifier.testTag("btn_add_schedule_top")
+                                ) {
+                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("إضافة مقرر للجدول")
+                                }
+                            }
+                            if (onOpenExcelImport != null) {
+                                item {
+                                    OutlinedButton(
+                                        onClick = onOpenExcelImport,
+                                        enabled = !isBusy,
+                                        modifier = Modifier.testTag("btn_import_schedule_excel")
+                                    ) {
+                                        Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("استيراد من Excel")
+                                    }
+                                }
+                            }
+                            if (allSchedulesForDept.isEmpty()) {
+                                item {
+                                    OutlinedButton(
+                                        onClick = onSeedSampleSchedule,
+                                        enabled = !isBusy,
+                                        modifier = Modifier.testTag("btn_seed_schedule_top")
+                                    ) {
+                                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("تهيئة جدول تجريبي")
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // Interactive weekday strip
@@ -440,22 +533,18 @@ fun ScheduleScreen(
                                             if (profile.canManageDepartment(activeDeptId)) {
                                                 Button(
                                                     onClick = {
-                                                        if (allSchedulesForDept.isEmpty()) {
-                                                            onSeedSampleSchedule()
-                                                        } else {
-                                                            editingEntry = null
-                                                            showEditorDialog = true
-                                                        }
+                                                        editingEntry = null
+                                                        showEditorDialog = true
                                                     },
                                                     enabled = !isBusy
                                                 ) {
                                                     Icon(
-                                                        imageVector = if (allSchedulesForDept.isEmpty()) Icons.Rounded.AutoAwesome else Icons.Rounded.Add,
+                                                        imageVector = Icons.Rounded.Add,
                                                         contentDescription = null,
                                                         modifier = Modifier.size(18.dp)
                                                     )
                                                     Spacer(modifier = Modifier.width(6.dp))
-                                                    Text(if (allSchedulesForDept.isEmpty()) "تهيئة جدول أسبوعي" else "إضافة مقرر")
+                                                    Text("إضافة مقرر")
                                                 }
                                             }
                                         }
@@ -561,6 +650,8 @@ fun ScheduleScreen(
     if (currentDetail != null) {
         val deptName = departments.firstOrNull { it.id == currentDetail.departmentId }?.nameAr ?: "القسم"
         val majorName = majors.firstOrNull { it.id == currentDetail.majorId }?.nameAr ?: "مشترك لجميع برامج القسم"
+        val groupName = studyGroups.firstOrNull { it.id == currentDetail.groupId }?.nameAr
+            ?: if (currentDetail.groupId.isBlank()) "جميع المجموعات" else currentDetail.groupId
         val (typeBg, typeFg) = currentDetail.sessionType.colors()
         val canManage = profile.canManageDepartment(currentDetail.departmentId)
 
@@ -615,10 +706,14 @@ fun ScheduleScreen(
                     ) {
                         ScheduleDetailRow("اليوم والوقت", "${currentDetail.dayOfWeek.arabicLabel} • ${currentDetail.startTime} - ${currentDetail.endTime}")
                         ScheduleDetailRow("القاعة / المعمل", currentDetail.room)
-                        ScheduleDetailRow("أستاذ المقرر", currentDetail.instructorName)
+                        ScheduleDetailRow("أستاذ المقرر", currentDetail.instructorName.ifBlank { "غير محدد" })
                         ScheduleDetailRow("القسم", deptName)
                         ScheduleDetailRow("البرنامج", majorName)
+                        ScheduleDetailRow("المجموعة الدراسية", groupName)
                         ScheduleDetailRow("السنة الدراسية", currentDetail.academicYear.arabicLabel)
+                        if (currentDetail.academicTerm.isNotBlank()) {
+                            ScheduleDetailRow("الفصل / الفترة", currentDetail.academicTerm)
+                        }
                     }
                 }
 
@@ -684,18 +779,20 @@ fun ScheduleScreen(
             profile = profile,
             departments = departments,
             majors = majors,
+            studyGroups = studyGroups,
             defaultDepartmentId = activeDeptId,
             isBusy = isBusy,
             onDismiss = {
                 showEditorDialog = false
                 editingEntry = null
             },
-            onSave = { existingId, collegeId, deptId, majorId, year, day, start, end, code, name, instructor, room, type, notes ->
+            onSave = { existingId, collegeId, deptId, majorId, groupId, year, day, start, end, code, name, instructor, room, type, term, notes ->
                 onSaveScheduleEntry(
                     existingId,
                     collegeId,
                     deptId,
                     majorId,
+                    groupId,
                     year,
                     day,
                     start,
@@ -705,6 +802,7 @@ fun ScheduleScreen(
                     instructor,
                     room,
                     type,
+                    term,
                     notes
                 ) {
                     showEditorDialog = false
@@ -842,10 +940,13 @@ private fun ScheduleFilterCard(
     onToggleExpanded: () -> Unit,
     selectedYear: AcademicYear,
     selectedProgramFilter: String,
+    selectedGroupFilter: String,
     deptMajors: List<Major>,
+    deptGroups: List<StudyGroup>,
     hasCustomFilters: Boolean,
     onSelectYear: (AcademicYear) -> Unit,
     onSelectProgram: (String) -> Unit,
+    onSelectGroup: (String) -> Unit,
     onResetFilters: () -> Unit
 ) {
     Card(
@@ -878,7 +979,7 @@ private fun ScheduleFilterCard(
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        text = "تصفية حسب السنة أو البرنامج",
+                        text = "تصفية حسب السنة أو البرنامج أو المجموعة",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -950,6 +1051,32 @@ private fun ScheduleFilterCard(
                                 label = { Text(major.nameAr) },
                                 modifier = Modifier.testTag("schedule_program_${major.id}")
                             )
+                        }
+                    }
+
+                    if (deptGroups.isNotEmpty()) {
+                        Text(
+                            text = "المجموعة الدراسية",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            item {
+                                FilterChip(
+                                    selected = selectedGroupFilter == GROUP_FILTER_ALL,
+                                    onClick = { onSelectGroup(GROUP_FILTER_ALL) },
+                                    label = { Text("كل المجموعات") },
+                                    modifier = Modifier.testTag("schedule_group_all")
+                                )
+                            }
+                            items(deptGroups, key = { it.id }) { group ->
+                                FilterChip(
+                                    selected = selectedGroupFilter == group.id,
+                                    onClick = { onSelectGroup(group.id) },
+                                    label = { Text(group.nameAr) },
+                                    modifier = Modifier.testTag("schedule_group_${group.id}")
+                                )
+                            }
                         }
                     }
                 }
@@ -1353,7 +1480,7 @@ private fun ScheduleOrganizedTableCard(
 
                             // Instructor column
                             Text(
-                                text = entry.instructorName,
+                                text = entry.instructorName.ifBlank { "—" },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 2,
@@ -1768,7 +1895,7 @@ private fun ScheduleCourseCard(
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
-                            text = entry.instructorName,
+                            text = entry.instructorName.ifBlank { "المحاضر: غير محدد" },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -1850,12 +1977,14 @@ private fun ScheduleDetailRow(label: String, value: String) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ScheduleEntryEditorDialog(
     existing: CourseScheduleEntry?,
     profile: UserProfile,
     departments: List<Department>,
     majors: List<Major>,
+    studyGroups: List<StudyGroup>,
     defaultDepartmentId: String,
     isBusy: Boolean,
     onDismiss: () -> Unit,
@@ -1864,6 +1993,7 @@ private fun ScheduleEntryEditorDialog(
         collegeId: String,
         departmentId: String,
         majorId: String,
+        groupId: String,
         academicYear: AcademicYear,
         dayOfWeek: WeekdayArabic,
         startTime: String,
@@ -1873,6 +2003,7 @@ private fun ScheduleEntryEditorDialog(
         instructorName: String,
         room: String,
         sessionType: SessionType,
+        academicTerm: String,
         notes: String
     ) -> Unit
 ) {
@@ -1886,6 +2017,12 @@ private fun ScheduleEntryEditorDialog(
     val deptMajors = remember(majors, deptId) { majors.filter { it.departmentId == deptId } }
 
     var majorId by remember { mutableStateOf(existing?.majorId.orEmpty()) }
+    var groupId by remember { mutableStateOf(existing?.groupId.orEmpty()) }
+    val deptGroups = remember(studyGroups, deptId, majorId) {
+        studyGroups.filter {
+            it.departmentId == deptId && (it.majorId.isBlank() || majorId.isBlank() || it.majorId == majorId)
+        }
+    }
     var academicYear by remember { mutableStateOf(existing?.academicYear ?: AcademicYear.YEAR_1) }
     var dayOfWeek by remember { mutableStateOf(existing?.dayOfWeek ?: WeekdayArabic.SUNDAY) }
     var sessionType by remember { mutableStateOf(existing?.sessionType ?: SessionType.LECTURE) }
@@ -1895,150 +2032,472 @@ private fun ScheduleEntryEditorDialog(
     var room by remember { mutableStateOf(existing?.room.orEmpty()) }
     var startTime by remember { mutableStateOf(existing?.startTime ?: "08:30") }
     var endTime by remember { mutableStateOf(existing?.endTime ?: "10:00") }
+    var academicTerm by remember { mutableStateOf(existing?.academicTerm ?: "الفصل الحالي") }
     var notes by remember { mutableStateOf(existing?.notes.orEmpty()) }
 
-    AlertDialog(
+    val durationPreview = remember(startTime, endTime) { formatEntryDuration(startTime, endTime) }
+    val timePresets = remember {
+        listOf(
+            "08:00" to "09:30",
+            "09:30" to "11:00",
+            "11:00" to "12:30",
+            "12:30" to "14:00",
+            "14:00" to "15:30"
+        )
+    }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text(if (existing == null) "إضافة مقرر للجدول" else "تعديل مقرر في الجدول") },
-        text = {
-            Column(
+        sheetState = sheetState,
+        dragHandle = null,
+        containerColor = MaterialTheme.colorScheme.background,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 680.dp)
+                .navigationBarsPadding()
+                .imePadding()
+        ) {
+            // Hero Header Banner
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                MaterialTheme.colorScheme.primary,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.88f)
+                            )
+                        )
+                    )
+                    .padding(horizontal = 20.dp, vertical = 16.dp)
             ) {
-                if (existing == null && allowedDepts.size > 1) {
-                    AcademicDropdownField(
-                        label = "القسم",
-                        selectedLabel = deptObj?.nameAr ?: "اختر القسم",
-                        options = allowedDepts.map { it.id to it.nameAr },
-                        onOptionSelected = { id ->
-                            deptId = id
-                            majorId = ""
-                        },
-                        testTag = "schedule_editor_dept"
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Surface(
+                            color = Color.White.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.size(46.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CalendarMonth,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = if (existing == null) "إضافة مقرر للجدول" else "تعديل مقرر في الجدول",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${deptObj?.nameAr ?: "القسم الأكاديمي"} • ${dayOfWeek.arabicLabel} ($startTime - $endTime)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.88f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Surface(
+                        color = Color.White.copy(alpha = 0.14f),
+                        shape = CircleShape
+                    ) {
+                        IconButton(onClick = onDismiss, enabled = !isBusy) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "إغلاق",
+                                tint = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Scrollable Form Sections
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Section 1: Session Type & Day
+                ScheduleEditorSectionCard(title = "نوع الحصة ويوم المحاضرة") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SessionType.entries.forEach { type ->
+                            val selected = sessionType == type
+                            val (typeBg, typeFg) = type.colors()
+                            val icon = when (type) {
+                                SessionType.LECTURE -> Icons.AutoMirrored.Rounded.MenuBook
+                                SessionType.LAB -> Icons.Rounded.Science
+                                SessionType.TUTORIAL -> Icons.Rounded.Groups
+                            }
+                            Surface(
+                                onClick = { sessionType = type },
+                                color = if (selected) typeBg else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) typeFg else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        tint = if (selected) typeFg else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        text = type.arabicLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (selected) typeFg else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "يوم الأسبوع",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.testTag("schedule_editor_day")
+                    ) {
+                        items(WeekdayArabic.entries) { day ->
+                            val selected = dayOfWeek == day
+                            FilterChip(
+                                selected = selected,
+                                onClick = { dayOfWeek = day },
+                                label = {
+                                    Text(
+                                        text = day.arabicLabel,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                },
+                                leadingIcon = if (selected) {
+                                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                } else null,
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            )
+                        }
+                    }
+                }
+
+                // Section 2: Course & Instructor Details
+                ScheduleEditorSectionCard(title = "بيانات المقرر والقاعة") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = courseCode,
+                            onValueChange = { courseCode = it },
+                            label = { Text("الرمز *") },
+                            placeholder = { Text("CS201") },
+                            leadingIcon = { Icon(Icons.Rounded.Tag, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(0.42f)
+                        )
+                        OutlinedTextField(
+                            value = courseName,
+                            onValueChange = { courseName = it },
+                            label = { Text("اسم المقرر *") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(0.58f)
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = instructorName,
+                        onValueChange = { instructorName = it },
+                        label = { Text("أستاذ المقرر (اختياري)") },
+                        leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = room,
+                        onValueChange = { room = it },
+                        label = { Text("القاعة أو المعمل *") },
+                        leadingIcon = { Icon(Icons.Rounded.LocationOn, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
 
-                AcademicDropdownField(
-                    label = "البرنامج / التخصص",
-                    selectedLabel = deptMajors.firstOrNull { it.id == majorId }?.nameAr ?: "مقرر عام لجميع برامج القسم",
-                    options = listOf("" to "مقرر عام لجميع برامج القسم") + deptMajors.map { it.id to it.nameAr },
-                    onOptionSelected = { majorId = it },
-                    testTag = "schedule_editor_major"
-                )
+                // Section 3: Time Slot
+                ScheduleEditorSectionCard(
+                    title = "التوقيت الزمني",
+                    badgeText = durationPreview.takeIf { it.isNotBlank() }
+                ) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(timePresets) { (presetStart, presetEnd) ->
+                            val isSelected = startTime == presetStart && endTime == presetEnd
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    startTime = presetStart
+                                    endTime = presetEnd
+                                },
+                                label = { Text("$presetStart - $presetEnd") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            )
+                        }
+                    }
 
-                AcademicDropdownField(
-                    label = "السنة الدراسية",
-                    selectedLabel = academicYear.arabicLabel,
-                    options = AcademicYear.entries.map { it.name to it.arabicLabel },
-                    onOptionSelected = { academicYear = AcademicYear.fromRaw(it) },
-                    testTag = "schedule_editor_year"
-                )
-
-                AcademicDropdownField(
-                    label = "اليوم",
-                    selectedLabel = dayOfWeek.arabicLabel,
-                    options = WeekdayArabic.entries.map { it.name to it.arabicLabel },
-                    onOptionSelected = { dayOfWeek = WeekdayArabic.fromRaw(it) },
-                    testTag = "schedule_editor_day"
-                )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SessionType.entries.forEach { t ->
-                        FilterChip(
-                            selected = sessionType == t,
-                            onClick = { sessionType = t },
-                            label = { Text(t.arabicLabel) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = startTime,
+                            onValueChange = { startTime = it },
+                            label = { Text("من") },
+                            leadingIcon = { Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = endTime,
+                            onValueChange = { endTime = it },
+                            label = { Text("إلى") },
+                            leadingIcon = { Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = courseCode,
-                        onValueChange = { courseCode = it },
-                        label = { Text("الرمز") },
-                        placeholder = { Text("CS201") },
-                        singleLine = true,
-                        modifier = Modifier.weight(0.42f)
+                // Section 4: Audience & Notes
+                ScheduleEditorSectionCard(title = "الفئة المستهدفة والملاحظات") {
+                    if (existing == null && allowedDepts.size > 1) {
+                        AcademicDropdownField(
+                            label = "القسم",
+                            selectedLabel = deptObj?.nameAr ?: "اختر القسم",
+                            options = allowedDepts.map { it.id to it.nameAr },
+                            onOptionSelected = { id ->
+                                deptId = id
+                                majorId = ""
+                                groupId = ""
+                            },
+                            testTag = "schedule_editor_dept"
+                        )
+                    }
+
+                    Text(
+                        text = "السنة الدراسية",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.testTag("schedule_editor_year")
+                    ) {
+                        items(AcademicYear.entries) { year ->
+                            val selected = academicYear == year
+                            FilterChip(
+                                selected = selected,
+                                onClick = { academicYear = year },
+                                label = { Text(year.arabicLabel) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            )
+                        }
+                    }
+
+                    AcademicDropdownField(
+                        label = "البرنامج / التخصص",
+                        selectedLabel = deptMajors.firstOrNull { it.id == majorId }?.nameAr ?: "مقرر عام لجميع برامج القسم",
+                        options = listOf("" to "مقرر عام لجميع برامج القسم") + deptMajors.map { it.id to it.nameAr },
+                        onOptionSelected = {
+                            majorId = it
+                            groupId = ""
+                        },
+                        testTag = "schedule_editor_major"
+                    )
+
+                    if (deptGroups.isNotEmpty()) {
+                        AcademicDropdownField(
+                            label = "المجموعة الدراسية",
+                            selectedLabel = deptGroups.firstOrNull { it.id == groupId }?.nameAr ?: "جميع المجموعات",
+                            options = listOf("" to "جميع المجموعات") + deptGroups.map { it.id to it.nameAr },
+                            onOptionSelected = { groupId = it },
+                            testTag = "schedule_editor_group"
+                        )
+                    }
+
                     OutlinedTextField(
-                        value = courseName,
-                        onValueChange = { courseName = it },
-                        label = { Text("اسم المقرر") },
+                        value = academicTerm,
+                        onValueChange = { academicTerm = it },
+                        label = { Text("الفصل / الفترة الأكاديمية (اختياري)") },
                         singleLine = true,
-                        modifier = Modifier.weight(0.58f)
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = notes,
+                        onValueChange = { notes = it },
+                        label = { Text("ملاحظات إضافية (اختياري)") },
+                        leadingIcon = { Icon(Icons.Rounded.Notes, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        maxLines = 3,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = startTime,
-                        onValueChange = { startTime = it },
-                        label = { Text("من") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = endTime,
-                        onValueChange = { endTime = it },
-                        label = { Text("إلى") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                OutlinedTextField(
-                    value = instructorName,
-                    onValueChange = { instructorName = it },
-                    label = { Text("أستاذ المقرر") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = room,
-                    onValueChange = { room = it },
-                    label = { Text("القاعة أو المعمل") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = notes,
-                    onValueChange = { notes = it },
-                    label = { Text("ملاحظات (اختياري)") },
-                    maxLines = 2,
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    onSave(
-                        existing?.id,
-                        collegeId,
-                        deptId,
-                        majorId,
-                        academicYear,
-                        dayOfWeek,
-                        startTime,
-                        endTime,
-                        courseCode,
-                        courseName,
-                        instructorName,
-                        room,
-                        sessionType,
-                        notes
-                    )
-                },
-                enabled = !isBusy
+
+            // Sticky Bottom Action Bar
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = 8.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
             ) {
-                Text(if (existing == null) "حفظ في الجدول" else "تحديث")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        enabled = !isBusy,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(0.36f)
+                            .height(48.dp)
+                    ) {
+                        Text("إلغاء")
+                    }
+                    Button(
+                        onClick = {
+                            onSave(
+                                existing?.id,
+                                collegeId,
+                                deptId,
+                                majorId,
+                                groupId,
+                                academicYear,
+                                dayOfWeek,
+                                startTime,
+                                endTime,
+                                courseCode,
+                                courseName,
+                                instructorName,
+                                room,
+                                sessionType,
+                                academicTerm,
+                                notes
+                            )
+                        },
+                        enabled = !isBusy,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(0.64f)
+                            .height(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (existing == null) "حفظ في الجدول" else "تحديث المقرر",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("إلغاء") }
         }
-    )
+    }
+}
+
+@Composable
+private fun ScheduleEditorSectionCard(
+    title: String,
+    badgeText: String? = null,
+    content: @Composable () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.5.dp),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+                if (!badgeText.isNullOrBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+            content()
+        }
+    }
 }

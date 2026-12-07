@@ -140,7 +140,7 @@ fun AnnouncementFeedScreen(
     val activeDeptId = remember(profile, selectedManagementDeptId, departments) {
         when {
             profile.isSystemAdmin -> selectedManagementDeptId.ifBlank { profile.departmentId.ifBlank { departments.firstOrNull()?.id.orEmpty() } }
-            profile.isDepartmentHead -> selectedManagementDeptId.takeIf { it in profile.assignedDepartmentIds }
+            profile.isDepartmentHead || profile.isDean -> selectedManagementDeptId.takeIf { it in profile.assignedDepartmentIds }
                 ?: profile.assignedDepartmentIds.firstOrNull().orEmpty()
             else -> profile.departmentId
         }
@@ -473,6 +473,37 @@ fun AnnouncementFeedScreen(
                     )
                 }
 
+                if (profile.canManageDepartment(activeDeptId)) {
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(
+                                onClick = onCreateAnnouncement,
+                                enabled = !isBusy,
+                                modifier = Modifier.testTag("btn_create_announcement_top")
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("نشر إعلان جديد")
+                            }
+                            if (allScopedAnnouncements.isEmpty()) {
+                                OutlinedButton(
+                                    onClick = onSeedSampleAnnouncements,
+                                    enabled = !isBusy,
+                                    modifier = Modifier.testTag("btn_seed_announcements_top")
+                                ) {
+                                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("تهيئة إعلانات القسم")
+                                }
+                            }
+                        }
+                    }
+                }
+
                 when (announcementsState) {
                     is UiState.Loading -> {
                         item {
@@ -528,22 +559,16 @@ fun AnnouncementFeedScreen(
                                             }
                                             if (profile.canManageDepartment(activeDeptId)) {
                                                 Button(
-                                                    onClick = {
-                                                        if (allScopedAnnouncements.isEmpty()) {
-                                                            onSeedSampleAnnouncements()
-                                                        } else {
-                                                            onCreateAnnouncement()
-                                                        }
-                                                    },
+                                                    onClick = onCreateAnnouncement,
                                                     enabled = !isBusy
                                                 ) {
                                                     Icon(
-                                                        imageVector = if (allScopedAnnouncements.isEmpty()) Icons.Rounded.AutoAwesome else Icons.Rounded.Add,
+                                                        imageVector = Icons.Rounded.Add,
                                                         contentDescription = null,
                                                         modifier = Modifier.size(18.dp)
                                                     )
                                                     Spacer(modifier = Modifier.width(6.dp))
-                                                    Text(if (allScopedAnnouncements.isEmpty()) "تهيئة إعلانات القسم" else "نشر إعلان جديد")
+                                                    Text("نشر إعلان جديد")
                                                 }
                                             }
                                         }

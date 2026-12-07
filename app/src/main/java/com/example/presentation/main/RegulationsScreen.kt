@@ -107,7 +107,9 @@ fun RegulationsScreen(
     departments: List<Department>,
     regulationsState: UiState<List<RegulationDocument>>,
     postsState: UiState<List<AcademicPost>>,
+    selectedManagementDeptId: String = "",
     isBusy: Boolean,
+    onSelectDepartment: (String) -> Unit = {},
     onSaveRegulation: (
         existingId: String?,
         title: String,
@@ -132,6 +134,14 @@ fun RegulationsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val activeDeptId = remember(profile, selectedManagementDeptId, departments) {
+        when {
+            profile.isSystemAdmin -> selectedManagementDeptId.ifBlank { profile.departmentId.ifBlank { departments.firstOrNull()?.id.orEmpty() } }
+            profile.isDepartmentHead || profile.isDean -> selectedManagementDeptId.takeIf { it in profile.assignedDepartmentIds }
+                ?: profile.assignedDepartmentIds.firstOrNull().orEmpty()
+            else -> profile.departmentId
+        }
+    }
 
     var selectedScope by remember { mutableStateOf<RegulationScope?>(null) }
     var selectedLevel by remember { mutableStateOf<AcademicYear?>(null) }
@@ -224,6 +234,25 @@ fun RegulationsScreen(
                     )
                 }
 
+                // Staff department switcher when managing multiple departments
+                if (profile.isStaff && departments.size > 1) {
+                    val allowedDepts = if (profile.isSystemAdmin) departments
+                    else departments.filter { it.id in profile.assignedDepartmentIds }
+                    if (allowedDepts.size > 1) {
+                        item {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(allowedDepts, key = { it.id }) { dept ->
+                                    FilterChip(
+                                        selected = activeDeptId == dept.id,
+                                        onClick = { onSelectDepartment(dept.id) },
+                                        label = { Text(dept.nameAr) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Search & Academic Level Filter Card
                 item {
                     RegulationsFilterCard(
@@ -243,6 +272,40 @@ fun RegulationsScreen(
                             selectedScope = null
                         }
                     )
+                }
+
+                if (profile.isSystemAdmin || profile.canManageDepartment(activeDeptId)) {
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(
+                                onClick = {
+                                    editingTarget = null
+                                    showEditorDialog = true
+                                },
+                                enabled = !isBusy,
+                                modifier = Modifier.testTag("btn_add_regulation_top")
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (profile.isSystemAdmin) "إضافة لائحة PDF جديدة" else "إضافة لائحة قسم PDF")
+                            }
+                            if (allRegulations.none { it.departmentId == activeDeptId }) {
+                                OutlinedButton(
+                                    onClick = onSeedSampleRegulations,
+                                    enabled = !isBusy,
+                                    modifier = Modifier.testTag("btn_seed_regulations_top")
+                                ) {
+                                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("تهيئة لوائح القسم")
+                                }
+                            }
+                        }
+                    }
                 }
 
                 when (regulationsState) {
@@ -291,25 +354,21 @@ fun RegulationsScreen(
                                                     Text("عرض كل اللوائح")
                                                 }
                                             }
-                                            if (profile.isStaff) {
+                                            if (profile.isSystemAdmin || profile.canManageDepartment(activeDeptId)) {
                                                 Button(
                                                     onClick = {
-                                                        if (allRegulations.isEmpty()) {
-                                                            onSeedSampleRegulations()
-                                                        } else {
-                                                            editingTarget = null
-                                                            showEditorDialog = true
-                                                        }
+                                                        editingTarget = null
+                                                        showEditorDialog = true
                                                     },
                                                     enabled = !isBusy
                                                 ) {
                                                     Icon(
-                                                        imageVector = if (allRegulations.isEmpty()) Icons.Rounded.AutoAwesome else Icons.Rounded.Add,
+                                                        imageVector = Icons.Rounded.Add,
                                                         contentDescription = null,
                                                         modifier = Modifier.size(18.dp)
                                                     )
                                                     Spacer(modifier = Modifier.width(6.dp))
-                                                    Text(if (allRegulations.isEmpty()) "تهيئة اللوائح الرسمية" else "إضافة لائحة PDF")
+                                                    Text("إضافة لائحة PDF")
                                                 }
                                             }
                                         }
@@ -422,6 +481,7 @@ fun RegulationsScreen(
             existing = editingTarget,
             profile = profile,
             departments = departments,
+            defaultDepartmentId = activeDeptId,
             isBusy = isBusy,
             onDismiss = {
                 showEditorDialog = false
@@ -970,6 +1030,7 @@ private fun RegulationEditorDialog(
     existing: RegulationDocument?,
     profile: UserProfile,
     departments: List<Department>,
+    defaultDepartmentId: String = "",
     isBusy: Boolean,
     onDismiss: () -> Unit,
     onSave: (
@@ -1003,6 +1064,7 @@ private fun RegulationEditorDialog(
     var deptId by remember {
         mutableStateOf(
             existing?.departmentId?.takeIf { it.isNotBlank() }
+                ?: defaultDepartmentId.takeIf { id -> allowedDepts.any { it.id == id } }
                 ?: allowedDepts.firstOrNull()?.id
                 ?: profile.departmentId
         )
@@ -1062,6 +1124,19 @@ private fun RegulationEditorDialog(
                                 label = { Text(item.arabicLabel) }
                             )
                         }
+                    }
+                } else if (!profile.isSystemAdmin) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "النطاق: لائحة قسم • ${deptObj?.nameAr ?: "القسم المعتمد"}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
                     }
                 }
 

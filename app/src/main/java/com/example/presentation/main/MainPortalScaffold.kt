@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Assignment
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -59,11 +61,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.model.AcademicPost
 import com.example.domain.model.PostStatus
+import com.example.domain.model.UserProfile
 import com.example.domain.model.VerificationStatus
 import com.example.domain.repository.AuthUserSession
 import com.example.presentation.common.UiState
@@ -97,6 +98,7 @@ fun MainPortalHost(
     val colleges by viewModel.colleges.collectAsStateWithLifecycle()
     val departments by viewModel.departments.collectAsStateWithLifecycle()
     val majors by viewModel.majors.collectAsStateWithLifecycle()
+    val studyGroups by viewModel.studyGroups.collectAsStateWithLifecycle()
     val postsState by viewModel.postsState.collectAsStateWithLifecycle()
     val announcementsState by viewModel.announcementsState.collectAsStateWithLifecycle()
     val schedulesState by viewModel.schedulesState.collectAsStateWithLifecycle()
@@ -104,10 +106,16 @@ fun MainPortalHost(
     val tasksState by viewModel.tasksState.collectAsStateWithLifecycle()
     val notificationsState by viewModel.notificationsState.collectAsStateWithLifecycle()
     val managedUsersState by viewModel.managedUsersState.collectAsStateWithLifecycle()
+    val departmentRosterState by viewModel.departmentRosterState.collectAsStateWithLifecycle()
+    val affiliationRequestsState by viewModel.affiliationRequestsState.collectAsStateWithLifecycle()
+    val importBatchesState by viewModel.importBatchesState.collectAsStateWithLifecycle()
+    val notificationDispatchesState by viewModel.notificationDispatchesState.collectAsStateWithLifecycle()
     val auditLogsState by viewModel.auditLogsState.collectAsStateWithLifecycle()
     val selectedDeptId by viewModel.selectedManagementDeptId.collectAsStateWithLifecycle()
     val feedbackMessage by viewModel.feedbackMessage.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val studentImportUiState by viewModel.studentImportUiState.collectAsStateWithLifecycle()
+    val scheduleImportUiState by viewModel.scheduleImportUiState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -117,6 +125,10 @@ fun MainPortalHost(
     var editingTargetPost by remember { mutableStateOf<AcademicPost?>(null) }
     var showNotificationsOverlay by remember { mutableStateOf(false) }
     var showProfileOverlayForStaff by remember { mutableStateOf(false) }
+    var showDeanDashboardOverlay by remember { mutableStateOf(false) }
+    var showStudentImportOverlay by remember { mutableStateOf(false) }
+    var showScheduleImportOverlay by remember { mutableStateOf(false) }
+    var deanRoleDialogTarget by remember { mutableStateOf<UserProfile?>(null) }
 
     val unreadCount = remember(notificationsState) {
         (notificationsState as? UiState.Success)?.data?.count { !it.isRead } ?: 0
@@ -126,8 +138,12 @@ fun MainPortalHost(
         else (managedUsersState as? UiState.Success)?.data
             ?.count { it.verificationStatus == VerificationStatus.PENDING } ?: 0
     }
-    val deptName = remember(departments, profile.departmentId) {
-        departments.firstOrNull { it.id == profile.departmentId }?.nameAr.orEmpty()
+    val deptName = remember(departments, profile, selectedDeptId) {
+        val id = if (profile.isStaff) selectedDeptId.ifBlank { profile.assignedDepartmentIds.firstOrNull() ?: profile.departmentId } else profile.departmentId
+        departments.firstOrNull { it.id == id }?.nameAr.orEmpty()
+    }
+    val myAffiliationRequests = remember(affiliationRequestsState) {
+        (affiliationRequestsState as? UiState.Success)?.data.orEmpty()
     }
 
     LaunchedEffect(notificationsState, profile.notificationsEnabled) {
@@ -162,6 +178,9 @@ fun MainPortalHost(
             currentTab = initialTabToOpen
             showNotificationsOverlay = false
             showProfileOverlayForStaff = false
+            showDeanDashboardOverlay = false
+            showStudentImportOverlay = false
+            showScheduleImportOverlay = false
             activeDetailPost = null
             onConsumedInitialTab()
         }
@@ -212,12 +231,14 @@ fun MainPortalHost(
             profile = profile,
             departments = departments,
             majors = majors,
+            studyGroups = studyGroups,
+            defaultDepartmentId = selectedDeptId,
             isBusy = isBusy,
             onBack = {
                 isEditingPost = false
                 editingTargetPost = null
             },
-            onSave = { existing, title, content, category, status, colId, deptId, majId, year, dueAt, course, instructions, atts, notify ->
+            onSave = { existing, title, content, category, status, colId, deptId, majId, grpId, year, dueAt, course, instructions, atts, notify ->
                 viewModel.savePost(
                     existingPost = existing,
                     title = title,
@@ -227,6 +248,7 @@ fun MainPortalHost(
                     collegeId = colId,
                     departmentId = deptId,
                     majorId = majId,
+                    groupId = grpId,
                     academicYear = year,
                     dueAtMillis = dueAt,
                     courseName = course,
@@ -243,6 +265,68 @@ fun MainPortalHost(
         return
     }
 
+    if (showStudentImportOverlay) {
+        StudentImportScreen(
+            profile = profile,
+            departments = departments,
+            selectedDeptId = selectedDeptId,
+            uiState = studentImportUiState,
+            onPickFile = { uri, deptId -> viewModel.loadStudentImportFile(context, uri, deptId) },
+            onCommitImport = { deptId -> viewModel.commitStudentImport(deptId) },
+            onClearPreview = viewModel::clearStudentImportPreview,
+            onShowMessage = viewModel::showFeedback,
+            onBack = { showStudentImportOverlay = false }
+        )
+        return
+    }
+
+    if (showScheduleImportOverlay) {
+        ScheduleImportScreen(
+            profile = profile,
+            departments = departments,
+            selectedDeptId = selectedDeptId,
+            uiState = scheduleImportUiState,
+            onPickFile = { uri, deptId, term -> viewModel.loadScheduleImportFile(context, uri, deptId, term) },
+            onCommitImport = { deptId, sendNotif, title, body ->
+                viewModel.commitScheduleImport(deptId, sendNotif, title, body)
+            },
+            onClearPreview = viewModel::clearScheduleImportPreview,
+            onBack = { showScheduleImportOverlay = false }
+        )
+        return
+    }
+
+    if (showDeanDashboardOverlay) {
+        DeanDashboardScreen(
+            profile = profile,
+            departments = departments,
+            selectedDeptId = selectedDeptId,
+            managedUsersState = managedUsersState,
+            departmentRosterState = departmentRosterState,
+            schedulesState = schedulesState,
+            postsState = postsState,
+            importBatchesState = importBatchesState,
+            affiliationRequestsState = affiliationRequestsState,
+            notificationDispatchesState = notificationDispatchesState,
+            onSelectDepartment = viewModel::selectManagementDepartment,
+            onOpenRoleDialog = { deanRoleDialogTarget = it },
+            onBack = { showDeanDashboardOverlay = false }
+        )
+        deanRoleDialogTarget?.let { target ->
+            RoleAssignmentDialog(
+                actor = profile,
+                targetUser = target,
+                departments = departments,
+                onDismiss = { deanRoleDialogTarget = null },
+                onConfirm = { newRole, newStatus, assignedIds, canManageHeads ->
+                    viewModel.assignRole(target, newRole, newStatus, assignedIds, canManageHeads)
+                    deanRoleDialogTarget = null
+                }
+            )
+        }
+        return
+    }
+
     val detailPost = activeDetailPost
     if (detailPost != null) {
         PostDetailScreen(
@@ -250,6 +334,7 @@ fun MainPortalHost(
             profile = profile,
             departments = departments,
             majors = majors,
+            studyGroups = studyGroups,
             onBack = { activeDetailPost = null },
             onEdit = { post ->
                 editingTargetPost = post
@@ -324,7 +409,11 @@ fun MainPortalHost(
                 colleges = colleges,
                 departments = departments,
                 majors = majors,
+                studyGroups = studyGroups,
+                affiliationRequests = myAffiliationRequests,
+                isBusy = isBusy,
                 onToggleNotifications = viewModel::toggleNotificationsEnabled,
+                onSubmitAffiliationChangeRequest = viewModel::submitAffiliationChangeRequest,
                 onSignOut = viewModel::signOut,
                 modifier = Modifier.padding(innerPadding)
             )
@@ -358,7 +447,7 @@ fun MainPortalHost(
                                             PortalTab.TASKS -> "المهام والواجبات"
                                             PortalTab.REGULATIONS -> "اللوائح الأكاديمية"
                                             PortalTab.NOTIFICATIONS -> "التنبيهات"
-                                            PortalTab.ADMIN -> "إدارة القسم"
+                                            PortalTab.ADMIN -> if (profile.isDean) "إشراف الكلية والأقسام" else "إدارة القسم"
                                             PortalTab.PROFILE -> "الملف الأكاديمي"
                                         },
                                         style = MaterialTheme.typography.titleLarge,
@@ -491,7 +580,8 @@ fun MainPortalHost(
                 }
             },
             floatingActionButton = {
-                if (profile.isStaff && (currentTab == PortalTab.FEED || currentTab == PortalTab.ADMIN)) {
+                val activeMgmtDept = selectedDeptId.ifBlank { profile.assignedDepartmentIds.firstOrNull().orEmpty() }
+                if (profile.canManageDepartment(activeMgmtDept) && (currentTab == PortalTab.FEED || currentTab == PortalTab.ADMIN)) {
                     FloatingActionButton(
                         onClick = {
                             editingTargetPost = null
@@ -579,11 +669,15 @@ fun MainPortalHost(
                                 profile = profile,
                                 departments = departments,
                                 majors = majors,
+                                studyGroups = studyGroups,
                                 schedulesState = schedulesState,
                                 postsState = postsState,
                                 selectedManagementDeptId = selectedDeptId,
                                 isBusy = isBusy,
                                 onSelectDepartment = viewModel::selectManagementDepartment,
+                                onOpenExcelImport = if (profile.canManageDepartment(selectedDeptId.ifBlank { profile.assignedDepartmentIds.firstOrNull().orEmpty() })) {
+                                    { showScheduleImportOverlay = true }
+                                } else null,
                                 onSaveScheduleEntry = viewModel::saveScheduleEntry,
                                 onDeleteScheduleEntry = viewModel::deleteScheduleEntry,
                                 onSeedSampleSchedule = viewModel::seedSampleSchedule,
@@ -593,6 +687,7 @@ fun MainPortalHost(
                                 profile = profile,
                                 departments = departments,
                                 majors = majors,
+                                studyGroups = studyGroups,
                                 tasksState = tasksState,
                                 selectedManagementDeptId = selectedDeptId,
                                 isBusy = isBusy,
@@ -608,7 +703,9 @@ fun MainPortalHost(
                                 departments = departments,
                                 regulationsState = regulationsState,
                                 postsState = postsState,
+                                selectedManagementDeptId = selectedDeptId,
                                 isBusy = isBusy,
+                                onSelectDepartment = viewModel::selectManagementDepartment,
                                 onSaveRegulation = viewModel::saveRegulation,
                                 onDeleteRegulation = viewModel::deleteRegulation,
                                 onSeedSampleRegulations = viewModel::seedSampleRegulations,
@@ -634,9 +731,13 @@ fun MainPortalHost(
                                 colleges = colleges,
                                 departments = departments,
                                 majors = majors,
+                                studyGroups = studyGroups,
                                 selectedDeptId = selectedDeptId,
                                 postsState = postsState,
                                 managedUsersState = managedUsersState,
+                                departmentRosterState = departmentRosterState,
+                                affiliationRequestsState = affiliationRequestsState,
+                                importBatchesState = importBatchesState,
                                 auditLogsState = auditLogsState,
                                 onSelectDepartment = viewModel::selectManagementDepartment,
                                 onCreatePost = {
@@ -645,10 +746,22 @@ fun MainPortalHost(
                                 },
                                 onSeedSamplePosts = viewModel::seedSampleDepartmentPosts,
                                 onOpenPost = { activeDetailPost = it },
+                                onOpenDeanDashboard = { showDeanDashboardOverlay = true },
+                                onOpenStudentImport = { showStudentImportOverlay = true },
+                                onOpenScheduleImport = { showScheduleImportOverlay = true },
                                 onReviewStudent = viewModel::reviewStudent,
+                                onReviewAffiliationRequest = viewModel::reviewAffiliationChangeRequest,
                                 onAssignRole = viewModel::assignRole,
                                 onAddDepartment = viewModel::saveDepartment,
-                                onAddMajor = viewModel::saveMajor
+                                onAddMajor = viewModel::saveMajor,
+                                onAddStudyGroup = viewModel::saveStudyGroup,
+                                onNavigateToTab = { targetTab ->
+                                    if (targetTab == PortalTab.NOTIFICATIONS && !isWideScreen) {
+                                        showNotificationsOverlay = true
+                                    } else {
+                                        currentTab = targetTab
+                                    }
+                                }
                             )
                             PortalTab.PROFILE -> ProfileScreen(
                                 profile = profile,
@@ -656,7 +769,11 @@ fun MainPortalHost(
                                 colleges = colleges,
                                 departments = departments,
                                 majors = majors,
+                                studyGroups = studyGroups,
+                                affiliationRequests = myAffiliationRequests,
+                                isBusy = isBusy,
                                 onToggleNotifications = viewModel::toggleNotificationsEnabled,
+                                onSubmitAffiliationChangeRequest = viewModel::submitAffiliationChangeRequest,
                                 onSignOut = viewModel::signOut
                             )
                         }

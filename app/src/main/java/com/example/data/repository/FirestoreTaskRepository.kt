@@ -241,13 +241,31 @@ class FirestoreTaskRepository(
         }
     }
 
-    override suspend fun seedInitialTasksIfEmpty(creatorUid: String, creatorName: String): Result<Unit> = try {
-        val existing = db.collection("tasks").limit(1).get().await()
+    override suspend fun seedInitialTasksIfEmpty(
+        creatorUid: String,
+        creatorName: String,
+        departmentId: String?
+    ): Result<Unit> = try {
+        val scopedDept = departmentId?.takeIf { it.isNotBlank() }
+        val query = if (scopedDept != null) {
+            db.collection("tasks").whereEqualTo("departmentId", scopedDept).limit(1)
+        } else {
+            db.collection("tasks").limit(1)
+        }
+        val existing = query.get().await()
         if (existing.isEmpty) {
             val uid = creatorUid.ifBlank { requireUserId() }
             val name = creatorName.ifBlank { "رئاسة القسم" }
+            val candidates = DefaultTaskSeed.entries(uid, name).let { all ->
+                if (scopedDept != null) all.filter { it.second.departmentId == scopedDept } else all
+            }
+            if (candidates.isEmpty() && scopedDept != null) {
+                return Result.failure(
+                    IllegalStateException("لا توجد مهام نموذجية جاهزة لهذا القسم؛ استخدم زر «إضافة مهمة جديدة».")
+                )
+            }
             val batch = db.batch()
-            DefaultTaskSeed.entries(uid, name).forEach { (id, task) ->
+            candidates.forEach { (id, task) ->
                 batch.set(db.collection("tasks").document(id), TaskDto.toCreateMap(task))
             }
             batch.commit().await()

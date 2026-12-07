@@ -18,6 +18,7 @@ data class CourseScheduleDto(
     val collegeId: String = "",
     val departmentId: String = "",
     val majorId: String = "",
+    val groupId: String = "",
     val academicYear: String = AcademicYear.ALL.name,
     val dayOfWeek: String = WeekdayArabic.SATURDAY.name,
     val startTime: String = "",
@@ -27,9 +28,12 @@ data class CourseScheduleDto(
     val instructorName: String = "",
     val room: String = "",
     val sessionType: String = SessionType.LECTURE.name,
+    val academicTerm: String = "الفصل الحالي",
     val notes: String = "",
     val active: Boolean = true,
+    val importBatchId: String = "",
     val createdByUid: String = "",
+    val updatedByUid: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -38,6 +42,7 @@ data class CourseScheduleDto(
         collegeId = collegeId,
         departmentId = departmentId,
         majorId = majorId,
+        groupId = groupId,
         academicYear = AcademicYear.fromRaw(academicYear),
         dayOfWeek = WeekdayArabic.fromRaw(dayOfWeek),
         startTime = startTime,
@@ -47,9 +52,12 @@ data class CourseScheduleDto(
         instructorName = instructorName,
         room = room,
         sessionType = SessionType.fromRaw(sessionType),
+        academicTerm = academicTerm,
         notes = notes,
         active = active,
+        importBatchId = importBatchId,
         createdByUid = createdByUid,
+        updatedByUid = updatedByUid,
         createdAtMillis = createdAt?.toDate()?.time ?: 0L,
         updatedAtMillis = updatedAt?.toDate()?.time ?: 0L
     )
@@ -59,6 +67,7 @@ data class CourseScheduleDto(
             "collegeId" to entry.collegeId,
             "departmentId" to entry.departmentId,
             "majorId" to entry.majorId,
+            "groupId" to entry.groupId,
             "academicYear" to entry.academicYear.name,
             "dayOfWeek" to entry.dayOfWeek.name,
             "startTime" to entry.startTime,
@@ -68,15 +77,19 @@ data class CourseScheduleDto(
             "instructorName" to entry.instructorName,
             "room" to entry.room,
             "sessionType" to entry.sessionType.name,
+            "academicTerm" to entry.academicTerm,
+            "importBatchId" to entry.importBatchId,
             "notes" to entry.notes,
             "active" to entry.active,
             "createdByUid" to entry.createdByUid,
+            "updatedByUid" to entry.updatedByUid.ifBlank { entry.createdByUid },
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
 
         fun toUpdateMap(entry: CourseScheduleEntry): Map<String, Any> = mapOf(
             "majorId" to entry.majorId,
+            "groupId" to entry.groupId,
             "academicYear" to entry.academicYear.name,
             "dayOfWeek" to entry.dayOfWeek.name,
             "startTime" to entry.startTime,
@@ -86,8 +99,11 @@ data class CourseScheduleDto(
             "instructorName" to entry.instructorName,
             "room" to entry.room,
             "sessionType" to entry.sessionType.name,
+            "academicTerm" to entry.academicTerm,
+            "importBatchId" to entry.importBatchId,
             "notes" to entry.notes,
             "active" to entry.active,
+            "updatedByUid" to entry.updatedByUid,
             "updatedAt" to FieldValue.serverTimestamp()
         )
     }
