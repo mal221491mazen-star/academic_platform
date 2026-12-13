@@ -5,6 +5,7 @@ import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontLoadingStrategy
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
@@ -15,21 +16,25 @@ val CairoFontFamily = FontFamily(
     Font(
         resId = R.font.cairo,
         weight = FontWeight.Normal,
+        loadingStrategy = FontLoadingStrategy.Async,
         variationSettings = FontVariation.Settings(FontVariation.weight(400))
     ),
     Font(
         resId = R.font.cairo,
         weight = FontWeight.Medium,
+        loadingStrategy = FontLoadingStrategy.Async,
         variationSettings = FontVariation.Settings(FontVariation.weight(500))
     ),
     Font(
         resId = R.font.cairo,
         weight = FontWeight.SemiBold,
+        loadingStrategy = FontLoadingStrategy.Async,
         variationSettings = FontVariation.Settings(FontVariation.weight(600))
     ),
     Font(
         resId = R.font.cairo,
         weight = FontWeight.Bold,
+        loadingStrategy = FontLoadingStrategy.Async,
         variationSettings = FontVariation.Settings(FontVariation.weight(700))
     )
 )

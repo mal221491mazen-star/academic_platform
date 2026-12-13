@@ -15,16 +15,19 @@ import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.domain.model.AcademicTask
+import com.example.domain.model.PostCategory
 import com.example.domain.model.TargetedNotification
 
 object AcademicNotificationHelper {
     const val CHANNEL_ID = "academic_department_alerts"
     const val TASK_DEADLINE_CHANNEL_ID = "academic_task_deadlines"
 
+    const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
     const val EXTRA_POST_ID = "extra_post_id"
     const val EXTRA_OPEN_TAB = "extra_open_tab"
     const val TAB_TASKS = "TASKS"
     const val TAB_SCHEDULE = "SCHEDULE"
+    const val TAB_REGULATIONS = "REGULATIONS"
 
     const val EXTRA_TASK_ID = "extra_task_id"
     const val EXTRA_TASK_TITLE = "extra_task_title"
@@ -33,6 +36,7 @@ object AcademicNotificationHelper {
 
     private const val TASK_REMINDER_PREFS = "academic_task_24h_reminders"
     private const val PREF_TASK_REMINDERS_ENABLED = "task_24h_reminders_enabled"
+    private const val DISPATCH_PREFS = "academic_dispatched_notifications"
     const val HOURS_24_MS = 24L * 3600L * 1000L
 
     fun ensureChannel(context: Context) {
@@ -42,7 +46,7 @@ object AcademicNotificationHelper {
             val alertsChannel = NotificationChannel(
                 CHANNEL_ID,
                 context.getString(R.string.notification_channel_name),
-                NotificationManager.IMPORTANCE_DEFAULT
+                NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = context.getString(R.string.notification_channel_desc)
             }
@@ -70,6 +74,38 @@ object AcademicNotificationHelper {
         }
     }
 
+    fun hasPromptedNotificationPermission(context: Context, uid: String): Boolean {
+        if (uid.isBlank()) return true
+        return context.getSharedPreferences(DISPATCH_PREFS, Context.MODE_PRIVATE)
+            .getBoolean("prompted_perm_$uid", false)
+    }
+
+    fun markPromptedNotificationPermission(context: Context, uid: String) {
+        if (uid.isBlank()) return
+        context.getSharedPreferences(DISPATCH_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("prompted_perm_$uid", true)
+            .apply()
+    }
+
+    fun getDispatchedNotificationIds(context: Context, uid: String): Set<String> {
+        if (uid.isBlank()) return emptySet()
+        return context.getSharedPreferences(DISPATCH_PREFS, Context.MODE_PRIVATE)
+            .getStringSet("dispatched_ids_$uid", emptySet())
+            .orEmpty()
+            .toSet()
+    }
+
+    fun markNotificationsDispatched(context: Context, uid: String, ids: Collection<String>) {
+        if (uid.isBlank() || ids.isEmpty()) return
+        val prefs = context.getSharedPreferences(DISPATCH_PREFS, Context.MODE_PRIVATE)
+        val merged = linkedSetOf<String>()
+        merged.addAll(prefs.getStringSet("dispatched_ids_$uid", emptySet()).orEmpty())
+        merged.addAll(ids.filter { it.isNotBlank() })
+        val bounded = if (merged.size > 250) merged.toList().takeLast(250).toSet() else merged
+        prefs.edit().putStringSet("dispatched_ids_$uid", bounded).apply()
+    }
+
     fun isTaskRemindersEnabled(context: Context): Boolean {
         return context.getSharedPreferences(TASK_REMINDER_PREFS, Context.MODE_PRIVATE)
             .getBoolean(PREF_TASK_REMINDERS_ENABLED, true)
@@ -82,16 +118,29 @@ object AcademicNotificationHelper {
             .apply()
     }
 
-    fun showLocalAlertIfPermitted(context: Context, notification: TargetedNotification) {
-        if (!hasNotificationPermission(context)) return
+    fun showLocalAlertIfPermitted(context: Context, notification: TargetedNotification): Boolean {
+        if (!hasNotificationPermission(context)) return false
 
         ensureChannel(context)
         val launchIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            if (notification.category == com.example.domain.model.PostCategory.SCHEDULE) {
-                putExtra(EXTRA_OPEN_TAB, TAB_SCHEDULE)
-            } else {
-                putExtra(EXTRA_POST_ID, notification.postId)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_NOTIFICATION_ID, notification.id)
+            when (notification.category) {
+                PostCategory.SCHEDULE -> {
+                    putExtra(EXTRA_OPEN_TAB, TAB_SCHEDULE)
+                    if (notification.postId.isNotBlank()) putExtra(EXTRA_POST_ID, notification.postId)
+                }
+                PostCategory.TASK -> {
+                    putExtra(EXTRA_TASK_ID, notification.postId)
+                    putExtra(EXTRA_POST_ID, notification.postId)
+                }
+                PostCategory.REGULATION -> {
+                    putExtra(EXTRA_OPEN_TAB, TAB_REGULATIONS)
+                    if (notification.postId.isNotBlank()) putExtra(EXTRA_POST_ID, notification.postId)
+                }
+                else -> {
+                    putExtra(EXTRA_POST_ID, notification.postId)
+                }
             }
         }
         val pendingIntent = PendingIntent.getActivity(
@@ -101,26 +150,32 @@ object AcademicNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val titleText = notification.title.ifBlank { notification.category.arabicLabel }
+        val bodyText = notification.body.ifBlank { notification.title }
+
         val publicFallback = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher_round)
+            .setSmallIcon(R.drawable.ic_notification_academic)
             .setContentTitle(context.getString(R.string.app_name))
             .setContentText("تحديث أكاديمي جديد من القسم")
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .build()
 
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher_round)
-            .setContentTitle(notification.category.arabicLabel)
-            .setContentText(notification.title)
+            .setSmallIcon(R.drawable.ic_notification_academic)
+            .setSubText(notification.category.arabicLabel)
+            .setContentTitle(titleText)
+            .setContentText(bodyText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(publicFallback)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
 
-        runCatching {
+        return runCatching {
             NotificationManagerCompat.from(context).notify(notification.id.hashCode(), builder.build())
-        }
+            true
+        }.getOrDefault(false)
     }
 
     fun showTask24HourNotification(
@@ -134,8 +189,9 @@ object AcademicNotificationHelper {
 
         ensureChannel(context)
         val launchIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(EXTRA_OPEN_TAB, TAB_TASKS)
+            putExtra(EXTRA_TASK_ID, taskId)
         }
         val contentIntent = PendingIntent.getActivity(
             context,
@@ -157,14 +213,14 @@ object AcademicNotificationHelper {
         }
 
         val publicFallback = NotificationCompat.Builder(context, TASK_DEADLINE_CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher_round)
+            .setSmallIcon(R.drawable.ic_notification_academic)
             .setContentTitle(context.getString(R.string.app_name))
             .setContentText("تذكير بموعد تسليم أكاديمي")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .build()
 
         val builder = NotificationCompat.Builder(context, TASK_DEADLINE_CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher_round)
+            .setSmallIcon(R.drawable.ic_notification_academic)
             .setContentTitle("تذكير بموعد تسليم خلال 24 ساعة")
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))

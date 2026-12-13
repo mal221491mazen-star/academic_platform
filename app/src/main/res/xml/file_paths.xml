@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="cached_regulations" path="regulations/" />
+    <cache-path name="cached_attachments" path="attachments/" />
     <external-files-path name="downloaded_regulations" path="Download/" />
 </paths>

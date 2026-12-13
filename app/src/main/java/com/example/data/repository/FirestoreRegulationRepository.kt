@@ -12,6 +12,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
@@ -71,6 +72,7 @@ class FirestoreRegulationRepository(
         }
 
         val universityFlow: Flow<List<RegulationDocument>> = db.collection("regulations")
+            .whereEqualTo("active", true)
             .whereEqualTo("departmentId", "")
             .snapshots()
             .map { snapshot ->
@@ -92,6 +94,7 @@ class FirestoreRegulationRepository(
             flowOf(emptyList())
         } else {
             db.collection("regulations")
+                .whereEqualTo("active", true)
                 .whereIn("departmentId", deptIds)
                 .snapshots()
                 .map { snapshot ->
@@ -126,6 +129,7 @@ class FirestoreRegulationRepository(
         }
         emitAll(
             db.collection("regulations")
+                .whereEqualTo("active", true)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
@@ -144,14 +148,17 @@ class FirestoreRegulationRepository(
         )
     }
 
+    override fun allocateRegulationId(): String =
+        db.collection("regulations").document().id
+
     override suspend fun saveRegulation(regulation: RegulationDocument, isNew: Boolean): Result<String> {
         var docPath = "regulations"
         return try {
             val uid = requireUserId()
-            val docRef = if (isNew || regulation.id.isBlank()) {
-                db.collection("regulations").document()
-            } else {
+            val docRef = if (regulation.id.isNotBlank()) {
                 db.collection("regulations").document(regulation.id)
+            } else {
+                db.collection("regulations").document()
             }
             docPath = docRef.path
             if (isNew || regulation.id.isBlank()) {
@@ -173,12 +180,17 @@ class FirestoreRegulationRepository(
         return try {
             requireUserId()
             require(regulationId.isNotBlank())
-            db.collection("regulations").document(regulationId).delete().await()
+            db.collection("regulations").document(regulationId).update(
+                mapOf(
+                    "active" to false,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docPath)
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
         }
     }

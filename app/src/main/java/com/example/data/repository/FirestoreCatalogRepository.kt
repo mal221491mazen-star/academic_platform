@@ -152,39 +152,43 @@ class FirestoreCatalogRepository(
         )
     }
 
-    override suspend fun seedInitialCatalogIfEmpty(): Result<Unit> = try {
-        val existingColleges = db.collection("colleges").limit(1).get().await()
-        if (existingColleges.isEmpty) {
-            val batch = db.batch()
-            DefaultAcademicCatalog.colleges.forEach { college ->
-                batch.set(db.collection("colleges").document(college.id), CollegeDto.toCreateMap(college))
-            }
-            DefaultAcademicCatalog.departments.forEach { dept ->
-                batch.set(db.collection("departments").document(dept.id), DepartmentDto.toCreateMap(dept))
-            }
-            DefaultAcademicCatalog.majors.forEach { major ->
-                batch.set(db.collection("majors").document(major.id), MajorDto.toCreateMap(major))
-            }
-            DefaultAcademicCatalog.studyGroups.forEach { group ->
-                batch.set(db.collection("study_groups").document(group.id), StudyGroupDto.toCreateMap(group))
-            }
-            batch.commit().await()
-        } else {
-            val existingGroups = db.collection("study_groups").limit(1).get().await()
-            if (existingGroups.isEmpty) {
-                val groupBatch = db.batch()
-                DefaultAcademicCatalog.studyGroups.forEach { group ->
-                    groupBatch.set(db.collection("study_groups").document(group.id), StudyGroupDto.toCreateMap(group))
+    override suspend fun seedInitialCatalogIfEmpty(): Result<Unit> {
+        var targetPath = "colleges"
+        return try {
+            val existingColleges = db.collection("colleges").limit(1).get().await()
+            if (existingColleges.isEmpty) {
+                val batch = db.batch()
+                DefaultAcademicCatalog.colleges.forEach { college ->
+                    batch.set(db.collection("colleges").document(college.id), CollegeDto.toCreateMap(college))
                 }
-                groupBatch.commit().await()
+                DefaultAcademicCatalog.departments.forEach { dept ->
+                    batch.set(db.collection("departments").document(dept.id), DepartmentDto.toCreateMap(dept))
+                }
+                DefaultAcademicCatalog.majors.forEach { major ->
+                    batch.set(db.collection("majors").document(major.id), MajorDto.toCreateMap(major))
+                }
+                DefaultAcademicCatalog.studyGroups.forEach { group ->
+                    batch.set(db.collection("study_groups").document(group.id), StudyGroupDto.toCreateMap(group))
+                }
+                batch.commit().await()
+            } else {
+                targetPath = "study_groups"
+                val existingGroups = db.collection("study_groups").limit(1).get().await()
+                if (existingGroups.isEmpty) {
+                    val groupBatch = db.batch()
+                    DefaultAcademicCatalog.studyGroups.forEach { group ->
+                        groupBatch.set(db.collection("study_groups").document(group.id), StudyGroupDto.toCreateMap(group))
+                    }
+                    groupBatch.commit().await()
+                }
             }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, targetPath)
+            Result.failure(e)
         }
-        Result.success(Unit)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        handleFirestoreError(e, OperationType.WRITE, "colleges")
-        Result.failure(e)
     }
 
     override suspend fun saveCollege(college: College): Result<Unit> = try {

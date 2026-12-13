@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FilterList
@@ -42,9 +43,12 @@ import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.HowToReg
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Publish
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Tag
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -53,6 +57,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -73,21 +78,27 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.AcademicPost
+import com.example.domain.model.AcademicPostScope
 import com.example.domain.model.AcademicTask
 import com.example.domain.model.AcademicYear
+import com.example.domain.model.AnnouncementType
 import com.example.domain.model.CourseScheduleEntry
 import com.example.domain.model.Department
 import com.example.domain.model.Major
 import com.example.domain.model.PostStatus
 import com.example.domain.model.RegulationDocument
+import com.example.domain.model.StudyGroup
 import com.example.domain.model.UserProfile
 import com.example.domain.model.WeekdayArabic
+import com.example.presentation.common.AnnouncementTypeBadge
 import com.example.presentation.common.ArabicDateTimeFormatter
 import com.example.presentation.common.EmptyAcademicState
 import com.example.presentation.common.FlutterPillSearchBar
 import com.example.presentation.common.InteractiveQuickStatPill
+import com.example.presentation.common.PinnedAnnouncementBadge
 import com.example.presentation.common.PostStatusChip
 import com.example.presentation.common.UiState
+import com.example.presentation.common.icon
 
 private enum class AnnouncementScopeFilter(val arabicLabel: String) {
     ALL("الكل"),
@@ -96,10 +107,17 @@ private enum class AnnouncementScopeFilter(val arabicLabel: String) {
     WITH_ATTACHMENTS("بمرفقات")
 }
 
+private enum class AnnouncementBoardStatusTab(val arabicLabel: String) {
+    ALL("الكل"),
+    PUBLISHED("المنشورة"),
+    PINNED("المثبتة"),
+    DRAFTS_ARCHIVED("المسودات والأرشيف")
+}
+
 private enum class AnnouncementRecencyGroup(val title: String) {
-    RECENT_48H("أحدث الإعلانات"),
+    RECENT_48H("أحدث الأخبار والتحديثات"),
     THIS_WEEK("خلال هذا الأسبوع"),
-    EARLIER("إعلانات سابقة")
+    EARLIER("أخبار وإعلانات سابقة")
 }
 
 private data class DepartmentTopicOption(
@@ -122,6 +140,7 @@ fun AnnouncementFeedScreen(
     profile: UserProfile,
     departments: List<Department>,
     majors: List<Major>,
+    studyGroups: List<StudyGroup> = emptyList(),
     announcementsState: UiState<List<AcademicPost>>,
     tasksState: UiState<List<AcademicTask>>,
     schedulesState: UiState<List<CourseScheduleEntry>>,
@@ -133,6 +152,9 @@ fun AnnouncementFeedScreen(
     onSelectDepartment: (String) -> Unit,
     onOpenAnnouncement: (AcademicPost) -> Unit,
     onCreateAnnouncement: () -> Unit,
+    onEditAnnouncement: (AcademicPost) -> Unit = {},
+    onTogglePin: (AcademicPost, Boolean) -> Unit = { _, _ -> },
+    onQuickPublish: (AcademicPost) -> Unit = {},
     onSeedSampleAnnouncements: () -> Unit,
     onNavigateTab: (PortalTab) -> Unit,
     modifier: Modifier = Modifier
@@ -140,8 +162,9 @@ fun AnnouncementFeedScreen(
     val activeDeptId = remember(profile, selectedManagementDeptId, departments) {
         when {
             profile.isSystemAdmin -> selectedManagementDeptId.ifBlank { profile.departmentId.ifBlank { departments.firstOrNull()?.id.orEmpty() } }
-            profile.isDepartmentHead || profile.isDean -> selectedManagementDeptId.takeIf { it in profile.assignedDepartmentIds }
-                ?: profile.assignedDepartmentIds.firstOrNull().orEmpty()
+            profile.isDepartmentHead || profile.isDean || profile.isFacultyMember ->
+                selectedManagementDeptId.takeIf { it in profile.assignedDepartmentIds }
+                    ?: profile.assignedDepartmentIds.firstOrNull().orEmpty()
             else -> profile.departmentId
         }
     }
@@ -151,8 +174,13 @@ fun AnnouncementFeedScreen(
     var scopeFilter by remember { mutableStateOf(AnnouncementScopeFilter.ALL) }
     var selectedYearFilter by remember { mutableStateOf<AcademicYear?>(null) }
     var selectedTopicId by remember { mutableStateOf<String?>(null) }
+    var selectedAnnouncementType by remember { mutableStateOf<AnnouncementType?>(null) }
+    var boardStatusTab by remember { mutableStateOf(AnnouncementBoardStatusTab.ALL) }
     var onlyTargetedToMyYear by remember(profile.uid) { mutableStateOf(false) }
     var showFiltersPanel by remember { mutableStateOf(false) }
+    val canManageActiveDept = profile.canManageDepartment(activeDeptId)
+    val canCreateAnnouncement = profile.canCreateAnyCourseContent(activeDeptId)
+    val canViewManagementScope = profile.isStaff || profile.isFacultyMember
 
     val departmentTopics = remember(majors, activeDeptId) {
         val majorTopics = majors
@@ -172,11 +200,11 @@ fun AnnouncementFeedScreen(
     }
 
     val todayWeekday = remember { WeekdayArabic.todayOrSaturday() }
-    val todayClassesCount = remember(schedulesState, profile, todayWeekday) {
+    val todayClassesCount = remember(schedulesState, profile, todayWeekday, canViewManagementScope) {
         (schedulesState as? UiState.Success)?.data
             ?.count { entry ->
                 entry.dayOfWeek == todayWeekday &&
-                    (profile.isStaff ||
+                    (canViewManagementScope ||
                         ((entry.academicYear == AcademicYear.ALL || entry.academicYear == profile.academicYear) &&
                             (entry.majorId.isBlank() || entry.majorId == profile.majorId)))
             } ?: 0
@@ -188,13 +216,16 @@ fun AnnouncementFeedScreen(
         (regulationsState as? UiState.Success)?.data?.size ?: 0
     }
 
-    val allScopedAnnouncements = remember(announcementsState, profile, activeDeptId) {
+    val allScopedAnnouncements = remember(announcementsState, canViewManagementScope, activeDeptId) {
         (announcementsState as? UiState.Success)?.data
             ?.filter { post ->
-                (profile.isStaff || post.status == PostStatus.PUBLISHED) &&
-                    (activeDeptId.isBlank() || post.departmentId == activeDeptId)
+                (canViewManagementScope || post.status == PostStatus.PUBLISHED) &&
+                    (post.scope == AcademicPostScope.UNIVERSITY || activeDeptId.isBlank() || post.departmentId == activeDeptId)
             }
-            ?.sortedByDescending { it.publishedAtMillis ?: it.updatedAtMillis }
+            ?.sortedWith(
+                compareByDescending<AcademicPost> { it.pinned }
+                    .thenByDescending { it.publishedAtMillis ?: it.updatedAtMillis }
+            )
             .orEmpty()
     }
 
@@ -208,15 +239,22 @@ fun AnnouncementFeedScreen(
             ts > 0L && (now - ts) <= sevenDaysMs
         }
     }
+    val pinnedTotalCount = remember(allScopedAnnouncements) {
+        allScopedAnnouncements.count { it.pinned }
+    }
 
     val filteredAnnouncements = remember(
         allScopedAnnouncements,
         departments,
         majors,
+        studyGroups,
         searchQuery,
         scopeFilter,
         selectedYearFilter,
         activeTopic,
+        selectedAnnouncementType,
+        boardStatusTab,
+        canManageActiveDept,
         onlyTargetedToMyYear,
         profile,
         now
@@ -226,16 +264,19 @@ fun AnnouncementFeedScreen(
             val ts = post.publishedAtMillis ?: post.updatedAtMillis
             val dept = departments.firstOrNull { it.id == post.departmentId }
             val major = majors.firstOrNull { it.id == post.majorId }
+            val group = studyGroups.firstOrNull { it.id == post.groupId }
             val searchOk = q.isEmpty() ||
                 post.title.contains(q, ignoreCase = true) ||
                 post.content.contains(q, ignoreCase = true) ||
                 post.createdByName.contains(q, ignoreCase = true) ||
+                post.announcementType.arabicLabel.contains(q, ignoreCase = true) ||
                 post.academicYear.arabicLabel.contains(q, ignoreCase = true) ||
                 (dept != null && (dept.nameAr.contains(q, ignoreCase = true) ||
                     dept.nameEn.contains(q, ignoreCase = true) ||
                     dept.code.contains(q, ignoreCase = true))) ||
                 (major != null && (major.nameAr.contains(q, ignoreCase = true) ||
                     major.nameEn.contains(q, ignoreCase = true))) ||
+                (group != null && group.nameAr.contains(q, ignoreCase = true)) ||
                 post.attachments.any { it.fileName.contains(q, ignoreCase = true) }
 
             val topicOk = if (activeTopic == null) {
@@ -252,6 +293,19 @@ fun AnnouncementFeedScreen(
                 matchesMajor || matchesKeywords
             }
 
+            val typeOk = selectedAnnouncementType == null || post.announcementType == selectedAnnouncementType
+
+            val statusTabOk = if (!(canCreateAnnouncement || canViewManagementScope)) {
+                true
+            } else {
+                when (boardStatusTab) {
+                    AnnouncementBoardStatusTab.ALL -> true
+                    AnnouncementBoardStatusTab.PUBLISHED -> post.status == PostStatus.PUBLISHED
+                    AnnouncementBoardStatusTab.PINNED -> post.pinned
+                    AnnouncementBoardStatusTab.DRAFTS_ARCHIVED -> post.status != PostStatus.PUBLISHED
+                }
+            }
+
             val scopeOk = when (scopeFilter) {
                 AnnouncementScopeFilter.ALL -> true
                 AnnouncementScopeFilter.RECENT_WEEK -> ts > 0L && (now - ts) <= sevenDaysMs
@@ -259,14 +313,21 @@ fun AnnouncementFeedScreen(
                 AnnouncementScopeFilter.WITH_ATTACHMENTS -> post.attachments.isNotEmpty()
             }
             val yearOk = selectedYearFilter == null || post.academicYear == selectedYearFilter
-            val mineOk = !onlyTargetedToMyYear || profile.isStaff ||
-                (post.academicYear == profile.academicYear || post.majorId == profile.majorId)
-            searchOk && topicOk && scopeOk && yearOk && mineOk
+            val mineOk = !onlyTargetedToMyYear || canViewManagementScope ||
+                (post.academicYear == profile.academicYear || post.majorId == profile.majorId || (profile.groupId.isNotBlank() && post.groupId == profile.groupId))
+            searchOk && topicOk && typeOk && statusTabOk && scopeOk && yearOk && mineOk
         }
     }
 
-    val groupedAnnouncements = remember(filteredAnnouncements, now) {
-        filteredAnnouncements.groupBy { post ->
+    val pinnedAnnouncements = remember(filteredAnnouncements) {
+        filteredAnnouncements.filter { it.pinned }
+    }
+    val regularAnnouncements = remember(filteredAnnouncements) {
+        filteredAnnouncements.filterNot { it.pinned }
+    }
+
+    val groupedAnnouncements = remember(regularAnnouncements, now) {
+        regularAnnouncements.groupBy { post ->
             val ts = post.publishedAtMillis ?: post.updatedAtMillis
             val age = if (ts > 0L) (now - ts).coerceAtLeast(0L) else Long.MAX_VALUE
             when {
@@ -287,14 +348,15 @@ fun AnnouncementFeedScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Header card matching ScheduleSummaryHeaderCard
+                // Board Summary Header Card
                 item {
                     AnnouncementSummaryHeaderCard(
                         displayName = profile.displayName,
                         deptName = activeDeptName,
                         totalCount = allScopedAnnouncements.size,
+                        pinnedCount = pinnedTotalCount,
                         recentWeekCount = recentWeekCount,
-                        isStudent = !profile.isStaff,
+                        isStudent = !canViewManagementScope,
                         onlyTargetedToMyYear = onlyTargetedToMyYear,
                         onToggleTargeted = { onlyTargetedToMyYear = it },
                         onFilterRecentWeek = {
@@ -374,8 +436,8 @@ fun AnnouncementFeedScreen(
                     }
                 }
 
-                // Staff department switcher when managing multiple departments
-                if (profile.isStaff && departments.size > 1) {
+                // Staff & Faculty department switcher when assigned to multiple departments
+                if (canViewManagementScope && departments.size > 1) {
                     val allowedDepts = if (profile.isSystemAdmin) departments
                     else departments.filter { it.id in profile.assignedDepartmentIds }
                     if (allowedDepts.size > 1) {
@@ -406,6 +468,47 @@ fun AnnouncementFeedScreen(
                         },
                         testTag = "ann_search_input"
                     )
+                }
+
+                item {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        item {
+                            FilterChip(
+                                selected = selectedAnnouncementType == null,
+                                onClick = { selectedAnnouncementType = null },
+                                label = { Text("كل الأخبار والتحديثات") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                ),
+                                modifier = Modifier.testTag("ann_type_all")
+                            )
+                        }
+                        items(AnnouncementType.entries, key = { it.name }) { typeOption ->
+                            FilterChip(
+                                selected = selectedAnnouncementType == typeOption,
+                                onClick = {
+                                    selectedAnnouncementType = if (selectedAnnouncementType == typeOption) null else typeOption
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = typeOption.icon(),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                label = { Text(typeOption.arabicLabel) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                ),
+                                modifier = Modifier.testTag("ann_type_${typeOption.name.lowercase()}")
+                            )
+                        }
+                    }
                 }
 
                 item {
@@ -460,12 +563,14 @@ fun AnnouncementFeedScreen(
                         onSelectYear = { selectedYearFilter = if (selectedYearFilter == it) null else it },
                         hasCustomFilters = searchQuery.isNotBlank() ||
                             selectedTopicId != null ||
+                            selectedAnnouncementType != null ||
                             scopeFilter != AnnouncementScopeFilter.ALL ||
                             selectedYearFilter != null ||
                             onlyTargetedToMyYear,
                         onResetFilters = {
                             searchQuery = ""
                             selectedTopicId = null
+                            selectedAnnouncementType = null
                             scopeFilter = AnnouncementScopeFilter.ALL
                             selectedYearFilter = null
                             onlyTargetedToMyYear = false
@@ -473,31 +578,52 @@ fun AnnouncementFeedScreen(
                     )
                 }
 
-                if (profile.canManageDepartment(activeDeptId)) {
+                if (canCreateAnnouncement || canViewManagementScope) {
                     item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Button(
-                                onClick = onCreateAnnouncement,
-                                enabled = !isBusy,
-                                modifier = Modifier.testTag("btn_create_announcement_top")
-                            ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("نشر إعلان جديد")
-                            }
-                            if (allScopedAnnouncements.isEmpty()) {
-                                OutlinedButton(
-                                    onClick = onSeedSampleAnnouncements,
-                                    enabled = !isBusy,
-                                    modifier = Modifier.testTag("btn_seed_announcements_top")
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (canCreateAnnouncement) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("تهيئة إعلانات القسم")
+                                    Button(
+                                        onClick = onCreateAnnouncement,
+                                        enabled = !isBusy,
+                                        modifier = Modifier.testTag("btn_create_announcement_top")
+                                    ) {
+                                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("نشر خبر أو تحديث")
+                                    }
+                                    if (canManageActiveDept && allScopedAnnouncements.isEmpty()) {
+                                        OutlinedButton(
+                                            onClick = onSeedSampleAnnouncements,
+                                            enabled = !isBusy,
+                                            modifier = Modifier.testTag("btn_seed_announcements_top")
+                                        ) {
+                                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("تهيئة لوحة الإعلانات")
+                                        }
+                                    }
+                                }
+                            }
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(AnnouncementBoardStatusTab.entries, key = { it.name }) { statusTab ->
+                                    FilterChip(
+                                        selected = boardStatusTab == statusTab,
+                                        onClick = { boardStatusTab = statusTab },
+                                        label = { Text(statusTab.arabicLabel) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                        ),
+                                        modifier = Modifier.testTag("ann_board_tab_${statusTab.name.lowercase()}")
+                                    )
                                 }
                             }
                         }
@@ -521,19 +647,19 @@ fun AnnouncementFeedScreen(
                         item {
                             EmptyAcademicState(
                                 icon = Icons.Rounded.Campaign,
-                                title = "تعذر تحميل إعلانات القسم",
+                                title = "تعذر تحميل لوحة إعلانات القسم",
                                 subtitle = announcementsState.message
                             )
                         }
                     }
                     is UiState.Success -> {
-                        if (groupedAnnouncements.isEmpty()) {
+                        if (pinnedAnnouncements.isEmpty() && groupedAnnouncements.isEmpty()) {
                             item {
                                 EmptyAcademicState(
                                     icon = Icons.Rounded.Campaign,
-                                    title = "لا توجد إعلانات مطابقة حاليًا",
+                                    title = "لا توجد أخبار أو إعلانات مطابقة حاليًا",
                                     subtitle = if (allScopedAnnouncements.isEmpty()) {
-                                        "لم تُنشر إعلانات في هذا القسم بعد. ستظهر هنا أحدث التعميمات والأخبار الأكاديمية."
+                                        "لم تُنشر أخبار أو تحديثات في لوحة هذا القسم بعد. ستظهر هنا أحدث التعميمات والأخبار الأكاديمية."
                                     } else {
                                         "جرّب مسح التصفية أو تغيير كلمات البحث لعرض المزيد من إعلانات القسم."
                                     },
@@ -541,23 +667,27 @@ fun AnnouncementFeedScreen(
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             if (searchQuery.isNotBlank() ||
                                                 selectedTopicId != null ||
+                                                selectedAnnouncementType != null ||
                                                 scopeFilter != AnnouncementScopeFilter.ALL ||
                                                 selectedYearFilter != null ||
-                                                onlyTargetedToMyYear
+                                                onlyTargetedToMyYear ||
+                                                boardStatusTab != AnnouncementBoardStatusTab.ALL
                                             ) {
                                                 OutlinedButton(
                                                     onClick = {
                                                         searchQuery = ""
                                                         selectedTopicId = null
+                                                        selectedAnnouncementType = null
                                                         scopeFilter = AnnouncementScopeFilter.ALL
                                                         selectedYearFilter = null
                                                         onlyTargetedToMyYear = false
+                                                        boardStatusTab = AnnouncementBoardStatusTab.ALL
                                                     }
                                                 ) {
                                                     Text("عرض كل الإعلانات")
                                                 }
                                             }
-                                            if (profile.canManageDepartment(activeDeptId)) {
+                                            if (canCreateAnnouncement) {
                                                 Button(
                                                     onClick = onCreateAnnouncement,
                                                     enabled = !isBusy
@@ -568,7 +698,7 @@ fun AnnouncementFeedScreen(
                                                         modifier = Modifier.size(18.dp)
                                                     )
                                                     Spacer(modifier = Modifier.width(6.dp))
-                                                    Text("نشر إعلان جديد")
+                                                    Text("نشر خبر أو تحديث")
                                                 }
                                             }
                                         }
@@ -576,6 +706,37 @@ fun AnnouncementFeedScreen(
                                 )
                             }
                         } else {
+                            if (pinnedAnnouncements.isNotEmpty()) {
+                                item(key = "ann_header_pinned") {
+                                    AnnouncementSectionHeader(
+                                        title = "إعلانات مثبتة أعلى اللوحة",
+                                        count = pinnedAnnouncements.size
+                                    )
+                                }
+                                items(pinnedAnnouncements, key = { "pinned_${it.id}" }) { post ->
+                                    val ts = post.publishedAtMillis ?: post.updatedAtMillis
+                                    val isNew = ts > 0L && (now - ts) <= twoDaysMs
+                                    val canManagePost = if (post.scope == AcademicPostScope.UNIVERSITY) {
+                                        profile.isSystemAdmin
+                                    } else {
+                                        profile.canManageCourse(post.departmentId, post.courseCode)
+                                    }
+                                    AnnouncementCard(
+                                        post = post,
+                                        departments = departments,
+                                        majors = majors,
+                                        studyGroups = studyGroups,
+                                        isRecent = isNew,
+                                        showStatusChip = canViewManagementScope,
+                                        canManage = canManagePost,
+                                        isBusy = isBusy,
+                                        onClick = { onOpenAnnouncement(post) },
+                                        onTogglePin = { onTogglePin(post, !post.pinned) },
+                                        onEdit = { onEditAnnouncement(post) },
+                                        onQuickPublish = { onQuickPublish(post) }
+                                    )
+                                }
+                            }
                             AnnouncementRecencyGroup.entries.forEach { group ->
                                 val postsInGroup = groupedAnnouncements[group].orEmpty()
                                 if (postsInGroup.isNotEmpty()) {
@@ -588,13 +749,24 @@ fun AnnouncementFeedScreen(
                                     items(postsInGroup, key = { it.id }) { post ->
                                         val ts = post.publishedAtMillis ?: post.updatedAtMillis
                                         val isNew = ts > 0L && (now - ts) <= twoDaysMs
+                                        val canManagePost = if (post.scope == AcademicPostScope.UNIVERSITY) {
+                                            profile.isSystemAdmin
+                                        } else {
+                                            profile.canManageCourse(post.departmentId, post.courseCode)
+                                        }
                                         AnnouncementCard(
                                             post = post,
                                             departments = departments,
                                             majors = majors,
+                                            studyGroups = studyGroups,
                                             isRecent = isNew,
-                                            showStatusChip = profile.isStaff,
-                                            onClick = { onOpenAnnouncement(post) }
+                                            showStatusChip = canViewManagementScope,
+                                            canManage = canManagePost,
+                                            isBusy = isBusy,
+                                            onClick = { onOpenAnnouncement(post) },
+                                            onTogglePin = { onTogglePin(post, !post.pinned) },
+                                            onEdit = { onEditAnnouncement(post) },
+                                            onQuickPublish = { onQuickPublish(post) }
                                         )
                                     }
                                 }
@@ -612,6 +784,7 @@ private fun AnnouncementSummaryHeaderCard(
     displayName: String,
     deptName: String,
     totalCount: Int,
+    pinnedCount: Int,
     recentWeekCount: Int,
     isStudent: Boolean,
     onlyTargetedToMyYear: Boolean,
@@ -642,7 +815,7 @@ private fun AnnouncementSummaryHeaderCard(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "أهلًا، $displayName",
+                            text = "لوحة أخبار وتحديثات القسم",
                             style = MaterialTheme.typography.titleLarge,
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
@@ -650,9 +823,11 @@ private fun AnnouncementSummaryHeaderCard(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "$deptName • $totalCount إعلانات معتمدة",
+                            text = "مرحبًا $displayName • $deptName • $totalCount إعلانات ($pinnedCount مثبت)",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.9f)
+                            color = Color.White.copy(alpha = 0.9f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     Surface(
@@ -671,7 +846,7 @@ private fun AnnouncementSummaryHeaderCard(
                                 color = Color.White
                             )
                             Text(
-                                text = "$recentWeekCount إعلان",
+                                text = "$recentWeekCount خبر",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold
@@ -873,21 +1048,62 @@ private fun AnnouncementCard(
     post: AcademicPost,
     departments: List<Department>,
     majors: List<Major>,
+    studyGroups: List<StudyGroup>,
     isRecent: Boolean,
     showStatusChip: Boolean,
-    onClick: () -> Unit
+    canManage: Boolean,
+    isBusy: Boolean,
+    onClick: () -> Unit,
+    onTogglePin: () -> Unit,
+    onEdit: () -> Unit,
+    onQuickPublish: () -> Unit
 ) {
     val deptName = departments.firstOrNull { it.id == post.departmentId }?.nameAr ?: "القسم"
     val majorLabel = majors.firstOrNull { it.id == post.majorId }?.nameAr ?: "إعلان عام للقسم"
-    val isTargeted = post.majorId.isNotBlank() || post.academicYear != AcademicYear.ALL
-    val accentColor = if (isTargeted) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
+    val groupLabel = studyGroups.firstOrNull { it.id == post.groupId }?.nameAr
+    val audienceText = if (post.scope == AcademicPostScope.UNIVERSITY) {
+        "على مستوى الجامعة"
+    } else {
+        buildString {
+            append(deptName)
+            if (post.isSharedCourse) {
+                append(" • مقرر مشترك")
+            } else {
+                append(" • ")
+                append(majorLabel)
+                if (!groupLabel.isNullOrBlank()) {
+                    append(" • ")
+                    append(groupLabel)
+                }
+            }
+            if (post.courseCode.isNotBlank()) {
+                append(" • ${post.courseCode}")
+            }
+        }
+    }
+    val accentColor = when {
+        post.pinned -> MaterialTheme.colorScheme.secondary
+        post.announcementType == AnnouncementType.URGENT -> MaterialTheme.colorScheme.error
+        post.majorId.isNotBlank() || post.academicYear != AcademicYear.ALL -> MaterialTheme.colorScheme.secondary
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val cardContainerColor = if (post.pinned) {
+        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.24f)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val cardBorderColor = if (post.pinned) {
+        MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)
+    } else {
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+    }
     val displayTime = ArabicDateTimeFormatter.formatDateTime(post.publishedAtMillis ?: post.updatedAtMillis)
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        colors = CardDefaults.cardColors(containerColor = cardContainerColor),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (post.pinned) 3.dp else 2.dp),
         shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+        border = BorderStroke(if (post.pinned) 1.5.dp else 1.dp, cardBorderColor),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
@@ -899,7 +1115,6 @@ private fun AnnouncementCard(
                 .fillMaxWidth()
                 .height(IntrinsicSize.Min)
         ) {
-            // Color-coded accent bar consistent with ScheduleCourseCard
             Box(
                 modifier = Modifier
                     .width(6.dp)
@@ -919,33 +1134,13 @@ private fun AnnouncementCard(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Schedule,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = displayTime,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-
-                        if (isRecent) {
+                        AnnouncementTypeBadge(type = post.announcementType)
+                        if (post.pinned) {
+                            PinnedAnnouncementBadge()
+                        } else if (isRecent) {
                             Surface(
                                 color = MaterialTheme.colorScheme.secondaryContainer,
                                 shape = RoundedCornerShape(8.dp)
@@ -1024,7 +1219,7 @@ private fun AnnouncementCard(
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
-                            text = post.createdByName,
+                            text = "${post.createdByName} • $displayTime",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -1077,19 +1272,66 @@ private fun AnnouncementCard(
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = "$deptName • $majorLabel",
+                            text = audienceText,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Text(
-                        text = "التفاصيل",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    if (canManage) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            if (post.status != PostStatus.PUBLISHED) {
+                                TextButton(
+                                    onClick = onQuickPublish,
+                                    enabled = !isBusy,
+                                    modifier = Modifier.testTag("ann_publish_${post.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Publish,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("نشر", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            IconButton(
+                                onClick = onTogglePin,
+                                enabled = !isBusy,
+                                modifier = Modifier.testTag("ann_pin_${post.id}")
+                            ) {
+                                Icon(
+                                    imageVector = if (post.pinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
+                                    contentDescription = if (post.pinned) "إلغاء التثبيت" else "تثبيت أعلى اللوحة",
+                                    tint = if (post.pinned) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = onEdit,
+                                enabled = !isBusy,
+                                modifier = Modifier.testTag("ann_edit_${post.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = "تعديل الإعلان",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "التفاصيل",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
         }

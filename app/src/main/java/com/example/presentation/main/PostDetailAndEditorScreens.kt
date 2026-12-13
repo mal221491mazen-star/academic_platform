@@ -34,13 +34,16 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Preview
 import androidx.compose.material.icons.rounded.Publish
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Unpublished
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -62,6 +65,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,8 +74,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import com.example.domain.model.AcademicPost
+import com.example.domain.model.AcademicPostScope
 import com.example.domain.model.AcademicYear
+import com.example.domain.model.AnnouncementType
 import com.example.domain.model.Department
 import com.example.domain.model.Major
 import com.example.domain.model.PostAttachment
@@ -79,10 +87,16 @@ import com.example.domain.model.PostCategory
 import com.example.domain.model.PostStatus
 import com.example.domain.model.StudyGroup
 import com.example.domain.model.UserProfile
+import com.example.domain.storage.StoragePathResolver
+import com.example.presentation.common.AnnouncementTypeBadge
 import com.example.presentation.common.ArabicDateTimeFormatter
 import com.example.presentation.common.CategoryBadge
+import com.example.presentation.common.PinnedAnnouncementBadge
 import com.example.presentation.common.PostStatusChip
+import com.example.presentation.common.RegulationPdfManager
+import com.example.presentation.common.UploadProgressCard
 import com.example.presentation.onboarding.AcademicDropdownField
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -95,15 +109,22 @@ fun PostDetailScreen(
     onBack: () -> Unit,
     onEdit: (AcademicPost) -> Unit,
     onChangeStatus: (AcademicPost, PostStatus, Boolean) -> Unit,
+    onTogglePin: (AcademicPost, Boolean) -> Unit = { _, _ -> },
     onShowMessage: (String) -> Unit
 ) {
     BackHandler { onBack() }
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    var downloadingAttachmentRef by remember { mutableStateOf<String?>(null) }
     val deptName = departments.firstOrNull { it.id == post.departmentId }?.nameAr ?: "القسم"
     val majorName = majors.firstOrNull { it.id == post.majorId }?.nameAr ?: "جميع التخصصات"
     val groupName = studyGroups.firstOrNull { it.id == post.groupId }?.nameAr
         ?: if (post.groupId.isBlank()) "جميع المجموعات" else post.groupId
-    val canManage = profile.canManageDepartment(post.departmentId)
+    val canManage = if (post.scope == AcademicPostScope.UNIVERSITY) {
+        profile.isSystemAdmin
+    } else {
+        profile.canManageCourse(post.departmentId, post.courseCode)
+    }
 
     Scaffold(
         topBar = {
@@ -147,7 +168,18 @@ fun PostDetailScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    CategoryBadge(category = post.category)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CategoryBadge(category = post.category)
+                        if (post.category == PostCategory.ANNOUNCEMENT) {
+                            AnnouncementTypeBadge(type = post.announcementType)
+                            if (post.pinned) {
+                                PinnedAnnouncementBadge()
+                            }
+                        }
+                    }
                     PostStatusChip(status = post.status)
                 }
 
@@ -167,7 +199,22 @@ fun PostDetailScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "الجمهور المستهدف: $deptName • $majorName • $groupName • ${post.academicYear.arabicLabel}",
+                            text = if (post.scope == AcademicPostScope.UNIVERSITY) {
+                                "الجمهور المستهدف: على مستوى الجامعة"
+                            } else {
+                                buildString {
+                                    append("الجمهور المستهدف: $deptName")
+                                    if (post.isSharedCourse) {
+                                        append(" • مقرر مشترك")
+                                    } else {
+                                        append(" • $majorName • $groupName")
+                                    }
+                                    if (post.courseCode.isNotBlank()) {
+                                        append(" • مقرر ${post.courseCode}")
+                                    }
+                                    append(" • ${post.academicYear.arabicLabel}")
+                                }
+                            },
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
@@ -263,14 +310,42 @@ fun PostDetailScreen(
                             )
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                             post.attachments.forEach { attachment ->
+                                val isDownloadingThis = downloadingAttachmentRef == attachment.urlOrReference
                                 Surface(
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .clickable {
-                                            openAttachmentSafely(context, attachment, onShowMessage)
+                                        .clickable(enabled = downloadingAttachmentRef == null) {
+                                            val ref = attachment.urlOrReference.trim()
+                                            if (StoragePathResolver.isFirebaseStorageUrl(ref) ||
+                                                ref.startsWith("https://", ignoreCase = true)
+                                            ) {
+                                                downloadingAttachmentRef = attachment.urlOrReference
+                                                coroutineScope.launch {
+                                                    val res = RegulationPdfManager.ensureLocalAttachmentFile(context, attachment)
+                                                    downloadingAttachmentRef = null
+                                                    res.onSuccess { localFile ->
+                                                        RegulationPdfManager.openFileWithProvider(
+                                                            context = context,
+                                                            file = localFile,
+                                                            mimeType = attachment.mimeType,
+                                                            onError = onShowMessage
+                                                        )
+                                                    }.onFailure { err ->
+                                                        if (!StoragePathResolver.isFirebaseStorageUrl(ref) &&
+                                                            ref.startsWith("https://", ignoreCase = true)
+                                                        ) {
+                                                            openAttachmentSafely(context, attachment, onShowMessage)
+                                                        } else {
+                                                            onShowMessage(err.localizedMessage ?: "تعذر تنزيل المرفق من التخزين السحابي.")
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                openAttachmentSafely(context, attachment, onShowMessage)
+                                            }
                                         }
                                 ) {
                                     Row(
@@ -300,11 +375,18 @@ fun PostDetailScreen(
                                                 )
                                             }
                                         }
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                            contentDescription = "فتح المرفق",
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
+                                        if (isDownloadingThis) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(20.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                                contentDescription = "فتح المرفق",
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -356,6 +438,22 @@ fun PostDetailScreen(
                                     }
                                 }
                             }
+                            if (post.category == PostCategory.ANNOUNCEMENT) {
+                                OutlinedButton(
+                                    onClick = { onTogglePin(post, !post.pinned) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("detail_toggle_pin_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (post.pinned) Icons.Outlined.PushPin else Icons.Rounded.PushPin,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(if (post.pinned) "إلغاء تثبيت الإعلان من أعلى اللوحة" else "تثبيت الإعلان أعلى اللوحة")
+                                }
+                            }
                         }
                     }
                 }
@@ -391,7 +489,7 @@ private fun openAttachmentSafely(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PostEditorScreen(
     existingPost: AcademicPost?,
@@ -401,6 +499,15 @@ fun PostEditorScreen(
     studyGroups: List<StudyGroup> = emptyList(),
     defaultDepartmentId: String = "",
     isBusy: Boolean,
+    uploadProgress: UploadProgressState = UploadProgressState(),
+    estimateAudienceCount: (
+        scope: AcademicPostScope,
+        departmentId: String,
+        majorId: String,
+        groupId: String,
+        academicYear: AcademicYear,
+        isSharedCourse: Boolean
+    ) -> Int = { _, _, _, _, _, _ -> 0 },
     onBack: () -> Unit,
     onSave: (
         existingPost: AcademicPost?,
@@ -417,7 +524,12 @@ fun PostEditorScreen(
         courseName: String?,
         taskInstructions: String?,
         attachments: List<PostAttachment>,
-        notifyAudience: Boolean
+        notifyAudience: Boolean,
+        pinned: Boolean,
+        announcementType: AnnouncementType,
+        scope: AcademicPostScope,
+        courseCode: String,
+        isSharedCourse: Boolean
     ) -> Unit,
     onShowMessage: (String) -> Unit
 ) {
@@ -428,10 +540,27 @@ fun PostEditorScreen(
         if (profile.isSystemAdmin) departments
         else departments.filter { it.id in profile.assignedDepartmentIds }
     }
+    val allowedCategories = remember(profile) {
+        if (profile.isFacultyMember) {
+            listOf(PostCategory.ANNOUNCEMENT, PostCategory.DOCUMENT, PostCategory.TASK)
+        } else {
+            PostCategory.entries
+        }
+    }
 
     var title by remember { mutableStateOf(existingPost?.title.orEmpty()) }
     var content by remember { mutableStateOf(existingPost?.content.orEmpty()) }
-    var category by remember { mutableStateOf(existingPost?.category ?: PostCategory.ANNOUNCEMENT) }
+    var category by remember {
+        val initial = existingPost?.category ?: PostCategory.ANNOUNCEMENT
+        mutableStateOf(if (initial in allowedCategories) initial else PostCategory.ANNOUNCEMENT)
+    }
+    var announcementType by remember {
+        mutableStateOf(existingPost?.announcementType ?: AnnouncementType.GENERAL_NEWS)
+    }
+    var pinned by remember { mutableStateOf(existingPost?.pinned ?: false) }
+    var postScope by remember {
+        mutableStateOf(existingPost?.scope ?: AcademicPostScope.DEPARTMENT)
+    }
     var selectedDeptId by remember {
         mutableStateOf(
             existingPost?.departmentId?.takeIf { it.isNotBlank() }
@@ -443,6 +572,13 @@ fun PostEditorScreen(
     var selectedMajorId by remember { mutableStateOf(existingPost?.majorId.orEmpty()) }
     var selectedGroupId by remember { mutableStateOf(existingPost?.groupId.orEmpty()) }
     var selectedYear by remember { mutableStateOf(existingPost?.academicYear ?: AcademicYear.ALL) }
+    var courseCode by remember {
+        mutableStateOf(
+            existingPost?.courseCode?.takeIf { it.isNotBlank() }
+                ?: if (profile.isFacultyMember) profile.assignedCourseCodes.firstOrNull().orEmpty() else ""
+        )
+    }
+    var isSharedCourse by remember { mutableStateOf(existingPost?.isSharedCourse ?: false) }
     var courseName by remember { mutableStateOf(existingPost?.courseName.orEmpty()) }
     var taskInstructions by remember { mutableStateOf(existingPost?.taskInstructions.orEmpty()) }
     var dueAtMillis by remember {
@@ -499,7 +635,14 @@ fun PostEditorScreen(
     }
 
     val selectedDept = allowedDepartments.firstOrNull { it.id == selectedDeptId }
-    val collegeId = selectedDept?.collegeId ?: profile.collegeId.ifBlank { "col_eng" }
+    val effectiveDeptId = if (postScope == AcademicPostScope.UNIVERSITY) "" else selectedDeptId
+    val effectiveCollegeId = if (postScope == AcademicPostScope.UNIVERSITY) "" else (selectedDept?.collegeId ?: profile.collegeId.ifBlank { "col_eng" })
+    val effectiveMajorId = if (postScope == AcademicPostScope.UNIVERSITY || isSharedCourse) "" else selectedMajorId
+    val effectiveGroupId = if (postScope == AcademicPostScope.UNIVERSITY || isSharedCourse) "" else selectedGroupId
+    val effectiveYear = if (postScope == AcademicPostScope.UNIVERSITY) AcademicYear.ALL else selectedYear
+    val effectiveCourseCode = if (postScope == AcademicPostScope.UNIVERSITY) "" else courseCode.trim().uppercase()
+    val effectiveSharedCourse = postScope != AcademicPostScope.UNIVERSITY && isSharedCourse
+
     val deptMajors = remember(majors, selectedDeptId) {
         majors.filter { it.departmentId == selectedDeptId }
     }
@@ -508,6 +651,42 @@ fun PostEditorScreen(
             it.departmentId == selectedDeptId &&
                 (it.majorId.isBlank() || selectedMajorId.isBlank() || it.majorId == selectedMajorId)
         }
+    }
+    val audiencePreviewLabel = if (postScope == AcademicPostScope.UNIVERSITY) {
+        "على مستوى الجامعة"
+    } else {
+        buildString {
+            append(selectedDept?.nameAr ?: "القسم")
+            if (effectiveSharedCourse) {
+                append(" • مقرر مشترك")
+            } else {
+                append(" • ")
+                append(deptMajors.firstOrNull { it.id == effectiveMajorId }?.nameAr ?: "جميع التخصصات")
+                if (deptGroups.isNotEmpty()) {
+                    append(" • ")
+                    append(deptGroups.firstOrNull { it.id == effectiveGroupId }?.nameAr ?: "جميع المجموعات")
+                }
+            }
+            if (effectiveCourseCode.isNotBlank()) append(" • $effectiveCourseCode")
+            append(" • ${effectiveYear.arabicLabel}")
+        }
+    }
+    val estimatedRecipients = remember(
+        postScope,
+        effectiveDeptId,
+        effectiveMajorId,
+        effectiveGroupId,
+        effectiveYear,
+        effectiveSharedCourse
+    ) {
+        estimateAudienceCount(
+            postScope,
+            effectiveDeptId,
+            effectiveMajorId,
+            effectiveGroupId,
+            effectiveYear,
+            effectiveSharedCourse
+        )
     }
 
     Scaffold(
@@ -546,29 +725,16 @@ fun PostEditorScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Text("نوع المنشور", style = MaterialTheme.typography.titleSmall)
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    PostCategory.entries.take(3).forEach { item ->
+                    allowedCategories.forEach { item ->
                         FilterChip(
                             selected = category == item,
                             onClick = { category = item },
-                            label = { Text(item.arabicLabel) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    PostCategory.entries.drop(3).forEach { item ->
-                        FilterChip(
-                            selected = category == item,
-                            onClick = { category = item },
-                            label = { Text(item.arabicLabel) },
-                            modifier = Modifier.weight(1f)
+                            label = { Text(item.arabicLabel) }
                         )
                     }
                 }
@@ -593,48 +759,152 @@ fun PostEditorScreen(
                         .testTag("post_content_input")
                 )
 
-                if (existingPost == null && allowedDepartments.isNotEmpty()) {
+                if (profile.isSystemAdmin && existingPost == null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = postScope == AcademicPostScope.DEPARTMENT,
+                            onClick = { postScope = AcademicPostScope.DEPARTMENT },
+                            label = { Text("على مستوى القسم") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("editor_scope_department")
+                        )
+                        FilterChip(
+                            selected = postScope == AcademicPostScope.UNIVERSITY,
+                            onClick = { postScope = AcademicPostScope.UNIVERSITY },
+                            label = { Text("على مستوى الجامعة") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("editor_scope_university")
+                        )
+                    }
+                }
+
+                if (postScope == AcademicPostScope.DEPARTMENT) {
+                    if (existingPost == null && allowedDepartments.isNotEmpty()) {
+                        AcademicDropdownField(
+                            label = "القسم المستهدف",
+                            selectedLabel = selectedDept?.nameAr.orEmpty(),
+                            options = allowedDepartments.map { it.id to it.nameAr },
+                            onOptionSelected = { id ->
+                                selectedDeptId = id
+                                selectedMajorId = ""
+                                selectedGroupId = ""
+                            },
+                            testTag = "editor_dept_dropdown"
+                        )
+                    }
+
+                    if (profile.assignedCourseCodes.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            profile.assignedCourseCodes.forEach { assignedCode ->
+                                FilterChip(
+                                    selected = courseCode.equals(assignedCode, ignoreCase = true),
+                                    onClick = { courseCode = assignedCode },
+                                    label = { Text(assignedCode) }
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = courseCode,
+                        onValueChange = { if (!profile.isFacultyMember || profile.assignedCourseCodes.isEmpty()) courseCode = it },
+                        readOnly = profile.isFacultyMember && profile.assignedCourseCodes.isNotEmpty(),
+                        label = { Text(if (profile.isFacultyMember) "رمز المقرر المعين لك *" else "رمز المقرر (اختياري، مثل IT201)") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("editor_course_code_input")
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("مقرر مشترك لجميع تخصصات القسم", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = "يتجاوز تحديد التخصص والمجموعة ليظهر لجميع طلبة القسم",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = isSharedCourse,
+                            onCheckedChange = {
+                                isSharedCourse = it
+                                if (it) {
+                                    selectedMajorId = ""
+                                    selectedGroupId = ""
+                                }
+                            },
+                            modifier = Modifier.testTag("editor_shared_course_switch")
+                        )
+                    }
+
+                    if (!isSharedCourse) {
+                        AcademicDropdownField(
+                            label = "التخصص المستهدف",
+                            selectedLabel = deptMajors.firstOrNull { it.id == selectedMajorId }?.nameAr ?: "جميع التخصصات",
+                            options = listOf("" to "جميع التخصصات") + deptMajors.map { it.id to it.nameAr },
+                            onOptionSelected = {
+                                selectedMajorId = it
+                                selectedGroupId = ""
+                            },
+                            testTag = "editor_major_dropdown"
+                        )
+
+                        if (deptGroups.isNotEmpty()) {
+                            AcademicDropdownField(
+                                label = "المجموعة الدراسية المستهدفة",
+                                selectedLabel = deptGroups.firstOrNull { it.id == selectedGroupId }?.nameAr ?: "جميع المجموعات",
+                                options = listOf("" to "جميع المجموعات") + deptGroups.map { it.id to it.nameAr },
+                                onOptionSelected = { selectedGroupId = it },
+                                testTag = "editor_group_dropdown"
+                            )
+                        }
+                    }
+
                     AcademicDropdownField(
-                        label = "القسم المستهدف",
-                        selectedLabel = selectedDept?.nameAr.orEmpty(),
-                        options = allowedDepartments.map { it.id to it.nameAr },
-                        onOptionSelected = { id ->
-                            selectedDeptId = id
-                            selectedMajorId = ""
-                            selectedGroupId = ""
-                        },
-                        testTag = "editor_dept_dropdown"
+                        label = "السنة الدراسية المستهدفة",
+                        selectedLabel = selectedYear.arabicLabel,
+                        options = AcademicYear.entries.map { it.name to it.arabicLabel },
+                        onOptionSelected = { selectedYear = AcademicYear.fromRaw(it) },
+                        testTag = "editor_year_dropdown"
                     )
                 }
 
-                AcademicDropdownField(
-                    label = "التخصص المستهدف",
-                    selectedLabel = deptMajors.firstOrNull { it.id == selectedMajorId }?.nameAr ?: "جميع التخصصات",
-                    options = listOf("" to "جميع التخصصات") + deptMajors.map { it.id to it.nameAr },
-                    onOptionSelected = {
-                        selectedMajorId = it
-                        selectedGroupId = ""
-                    },
-                    testTag = "editor_major_dropdown"
-                )
-
-                if (deptGroups.isNotEmpty()) {
-                    AcademicDropdownField(
-                        label = "المجموعة الدراسية المستهدفة",
-                        selectedLabel = deptGroups.firstOrNull { it.id == selectedGroupId }?.nameAr ?: "جميع المجموعات",
-                        options = listOf("" to "جميع المجموعات") + deptGroups.map { it.id to it.nameAr },
-                        onOptionSelected = { selectedGroupId = it },
-                        testTag = "editor_group_dropdown"
-                    )
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("editor_audience_preview_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "معاينة الجمهور المستهدف: $audiencePreviewLabel",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Text(
+                            text = "العدد التقديري للمستفيدين قبل الإرسال: $estimatedRecipients مستخدم",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
-
-                AcademicDropdownField(
-                    label = "السنة الدراسية المستهدفة",
-                    selectedLabel = selectedYear.arabicLabel,
-                    options = AcademicYear.entries.map { it.name to it.arabicLabel },
-                    onOptionSelected = { selectedYear = AcademicYear.fromRaw(it) },
-                    testTag = "editor_year_dropdown"
-                )
 
                 if (category == PostCategory.TASK) {
                     Card(
@@ -694,13 +964,17 @@ fun PostEditorScreen(
                         Text("المرفقات والمستندات (بحد أقصى 10 م.ب للملف)", style = MaterialTheme.typography.titleSmall)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
+                                enabled = !isBusy,
                                 onClick = {
                                     filePickerLauncher.launch(
                                         arrayOf(
                                             "application/pdf",
                                             "image/*",
                                             "application/msword",
-                                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                            "application/vnd.ms-excel",
+                                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                            "text/plain"
                                         )
                                     )
                                 },
@@ -711,6 +985,7 @@ fun PostEditorScreen(
                                 Text("اختيار ملف")
                             }
                             OutlinedButton(
+                                enabled = !isBusy,
                                 onClick = { showLinkDialog = true },
                                 modifier = Modifier.weight(1f)
                             ) {
@@ -734,7 +1009,10 @@ fun PostEditorScreen(
                                         Text(att.fileName, style = MaterialTheme.typography.labelLarge)
                                         Text(att.formattedSize, style = MaterialTheme.typography.labelSmall)
                                     }
-                                    IconButton(onClick = { attachments.removeAt(index) }) {
+                                    IconButton(
+                                        enabled = !isBusy,
+                                        onClick = { attachments.removeAt(index) }
+                                    ) {
                                         Icon(Icons.Rounded.Close, contentDescription = "إزالة المرفق")
                                     }
                                 }
@@ -767,6 +1045,15 @@ fun PostEditorScreen(
                     }
                 }
 
+                if (uploadProgress.isUploading) {
+                    UploadProgressCard(
+                        progress = uploadProgress.progress,
+                        statusLabel = uploadProgress.statusLabel,
+                        completedFiles = uploadProgress.completedFiles,
+                        totalFiles = uploadProgress.totalFiles
+                    )
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -780,16 +1067,21 @@ fun PostEditorScreen(
                                 content,
                                 category,
                                 PostStatus.DRAFT,
-                                collegeId,
-                                selectedDeptId,
-                                selectedMajorId,
-                                selectedGroupId,
-                                selectedYear,
+                                effectiveCollegeId,
+                                effectiveDeptId,
+                                effectiveMajorId,
+                                effectiveGroupId,
+                                effectiveYear,
                                 if (category == PostCategory.TASK) dueAtMillis else null,
                                 courseName,
                                 taskInstructions,
                                 attachments.toList(),
-                                notifyAudience
+                                notifyAudience,
+                                pinned,
+                                announcementType,
+                                postScope,
+                                effectiveCourseCode,
+                                effectiveSharedCourse
                             )
                         },
                         modifier = Modifier
@@ -808,16 +1100,21 @@ fun PostEditorScreen(
                                 content,
                                 category,
                                 PostStatus.PUBLISHED,
-                                collegeId,
-                                selectedDeptId,
-                                selectedMajorId,
-                                selectedGroupId,
-                                selectedYear,
+                                effectiveCollegeId,
+                                effectiveDeptId,
+                                effectiveMajorId,
+                                effectiveGroupId,
+                                effectiveYear,
                                 if (category == PostCategory.TASK) dueAtMillis else null,
                                 courseName,
                                 taskInstructions,
                                 attachments.toList(),
-                                notifyAudience
+                                notifyAudience,
+                                pinned,
+                                announcementType,
+                                postScope,
+                                effectiveCourseCode,
+                                effectiveSharedCourse
                             )
                         },
                         modifier = Modifier
@@ -848,7 +1145,7 @@ fun PostEditorScreen(
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Text(
-                        text = "الجمهور: ${selectedDept?.nameAr ?: "القسم"} • ${selectedYear.arabicLabel}",
+                        text = "الجمهور: $audiencePreviewLabel ($estimatedRecipients مستخدم)",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )

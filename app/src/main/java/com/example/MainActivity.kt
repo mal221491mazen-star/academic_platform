@@ -23,11 +23,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.res.ResourcesCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.di.AppContainer
+import com.example.di.configureAppCheck
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.example.domain.repository.AuthUserSession
@@ -48,10 +51,13 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var appContainer: AppContainer
     private var pendingPostId by mutableStateOf<String?>(null)
+    private var pendingTaskId by mutableStateOf<String?>(null)
+    private var pendingNotificationId by mutableStateOf<String?>(null)
     private var pendingTab by mutableStateOf<PortalTab?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(
                 AndroidColor.TRANSPARENT,
@@ -72,6 +78,10 @@ class MainActivity : ComponentActivity() {
                     appContainer = appContainer,
                     pendingPostId = pendingPostId,
                     onConsumedPendingPost = { pendingPostId = null },
+                    pendingTaskId = pendingTaskId,
+                    onConsumedPendingTask = { pendingTaskId = null },
+                    pendingNotificationId = pendingNotificationId,
+                    onConsumedPendingNotification = { pendingNotificationId = null },
                     pendingTab = pendingTab,
                     onConsumedPendingTab = { pendingTab = null }
                 )
@@ -81,10 +91,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleNotificationIntent(intent)
     }
 
     private fun handleNotificationIntent(intent: Intent?) {
+        val notificationId = intent?.getStringExtra(AcademicNotificationHelper.EXTRA_NOTIFICATION_ID)
+        if (!notificationId.isNullOrBlank()) {
+            pendingNotificationId = notificationId
+        }
+        val taskId = intent?.getStringExtra(AcademicNotificationHelper.EXTRA_TASK_ID)
+        if (!taskId.isNullOrBlank()) {
+            pendingTaskId = taskId
+        }
         val postId = intent?.getStringExtra(AcademicNotificationHelper.EXTRA_POST_ID)
         if (!postId.isNullOrBlank()) {
             pendingPostId = postId
@@ -93,6 +112,7 @@ class MainActivity : ComponentActivity() {
         when (tabExtra) {
             AcademicNotificationHelper.TAB_TASKS -> pendingTab = PortalTab.TASKS
             AcademicNotificationHelper.TAB_SCHEDULE -> pendingTab = PortalTab.SCHEDULE
+            AcademicNotificationHelper.TAB_REGULATIONS -> pendingTab = PortalTab.REGULATIONS
         }
     }
 }
@@ -102,15 +122,23 @@ private fun AppNavigation(
     appContainer: AppContainer,
     pendingPostId: String?,
     onConsumedPendingPost: () -> Unit,
+    pendingTaskId: String?,
+    onConsumedPendingTask: () -> Unit,
+    pendingNotificationId: String?,
+    onConsumedPendingNotification: () -> Unit,
     pendingTab: PortalTab?,
     onConsumedPendingTab: () -> Unit
 ) {
+    val appContext = LocalContext.current.applicationContext
     var isAuthReady by remember { mutableStateOf(false) }
+    var initialSession by remember { mutableStateOf<AuthUserSession?>(null) }
 
     LaunchedEffect(appContainer) {
-        withContext(Dispatchers.IO) {
-            appContainer.authRepository.currentSession()
+        initialSession = withContext(Dispatchers.IO) {
+            runCatching { ResourcesCompat.getFont(appContext, R.font.cairo) }
+            appContainer.credentialManager
             appContainer.firestore
+            appContainer.authRepository.currentSession()
         }
         isAuthReady = true
     }
@@ -129,7 +157,7 @@ private fun AppNavigation(
 
     val authSession by remember(appContainer) {
         appContainer.authRepository.observeAuthSession()
-    }.collectAsStateWithLifecycle(initialValue = appContainer.authRepository.currentSession())
+    }.collectAsStateWithLifecycle(initialValue = initialSession)
 
     val activeSession = authSession
     if (activeSession == null) {
@@ -152,6 +180,10 @@ private fun AppNavigation(
                 appContainer = appContainer,
                 pendingPostId = pendingPostId,
                 onConsumedPendingPost = onConsumedPendingPost,
+                pendingTaskId = pendingTaskId,
+                onConsumedPendingTask = onConsumedPendingTask,
+                pendingNotificationId = pendingNotificationId,
+                onConsumedPendingNotification = onConsumedPendingNotification,
                 pendingTab = pendingTab,
                 onConsumedPendingTab = onConsumedPendingTab
             )
@@ -165,6 +197,10 @@ private fun AuthenticatedPortalGate(
     appContainer: AppContainer,
     pendingPostId: String?,
     onConsumedPendingPost: () -> Unit,
+    pendingTaskId: String?,
+    onConsumedPendingTask: () -> Unit,
+    pendingNotificationId: String?,
+    onConsumedPendingNotification: () -> Unit,
     pendingTab: PortalTab?,
     onConsumedPendingTab: () -> Unit
 ) {
@@ -239,8 +275,10 @@ private fun AuthenticatedPortalGate(
                                     regulationRepository = appContainer.regulationRepository,
                                     taskRepository = appContainer.taskRepository,
                                     rosterAndImportRepository = appContainer.rosterAndImportRepository,
+                                    cloudStorageRepository = appContainer.cloudStorageRepository,
                                     saveAcademicPostUseCase = appContainer.saveAcademicPostUseCase,
                                     changePostStatusUseCase = appContainer.changePostStatusUseCase,
+                                    toggleAnnouncementPinUseCase = appContainer.toggleAnnouncementPinUseCase,
                                     reviewStudentEnrollmentUseCase = appContainer.reviewStudentEnrollmentUseCase,
                                     assignDepartmentRoleUseCase = appContainer.assignDepartmentRoleUseCase,
                                     saveCourseScheduleUseCase = appContainer.saveCourseScheduleUseCase,
@@ -254,7 +292,8 @@ private fun AuthenticatedPortalGate(
                                     commitStudentRosterImportUseCase = appContainer.commitStudentRosterImportUseCase,
                                     commitScheduleImportWithNotificationUseCase = appContainer.commitScheduleImportWithNotificationUseCase,
                                     submitAffiliationChangeRequestUseCase = appContainer.submitAffiliationChangeRequestUseCase,
-                                    reviewAffiliationChangeRequestUseCase = appContainer.reviewAffiliationChangeRequestUseCase
+                                    reviewAffiliationChangeRequestUseCase = appContainer.reviewAffiliationChangeRequestUseCase,
+                                    recordRegulationOpenedUseCase = appContainer.recordRegulationOpenedUseCase
                                 )
                             }
                         }
@@ -264,6 +303,10 @@ private fun AuthenticatedPortalGate(
                         viewModel = mainViewModel,
                         initialPostIdToOpen = pendingPostId,
                         onConsumedInitialPost = onConsumedPendingPost,
+                        initialTaskIdToOpen = pendingTaskId,
+                        onConsumedInitialTask = onConsumedPendingTask,
+                        initialNotificationIdToMarkRead = pendingNotificationId,
+                        onConsumedInitialNotification = onConsumedPendingNotification,
                         initialTabToOpen = pendingTab,
                         onConsumedInitialTab = onConsumedPendingTab
                     )

@@ -19,11 +19,19 @@ import androidx.compose.material.icons.automirrored.rounded.Assignment
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.Gavel
+import androidx.compose.material.icons.rounded.Newspaper
+import androidx.compose.material.icons.rounded.PriorityHigh
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Quiz
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -34,11 +42,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.domain.model.AnnouncementType
 import com.example.domain.model.PostCategory
 import com.example.domain.model.PostStatus
 import com.example.domain.model.SessionType
@@ -150,6 +161,78 @@ fun CategoryBadge(category: PostCategory, modifier: Modifier = Modifier) {
                 style = MaterialTheme.typography.labelMedium,
                 color = fg,
                 fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+fun AnnouncementType.icon(): ImageVector = when (this) {
+    AnnouncementType.GENERAL_NEWS -> Icons.Rounded.Newspaper
+    AnnouncementType.ACADEMIC_UPDATE -> Icons.Rounded.Sync
+    AnnouncementType.URGENT -> Icons.Rounded.PriorityHigh
+    AnnouncementType.EXAM_NOTICE -> Icons.Rounded.Quiz
+    AnnouncementType.EVENT -> Icons.Rounded.Event
+}
+
+@Composable
+fun AnnouncementTypeBadge(type: AnnouncementType, modifier: Modifier = Modifier) {
+    val (bg, fg) = when (type) {
+        AnnouncementType.GENERAL_NEWS -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        AnnouncementType.ACADEMIC_UPDATE -> StatusApprovedBg to StatusApprovedFg
+        AnnouncementType.URGENT -> StatusRejectedBg to StatusRejectedFg
+        AnnouncementType.EXAM_NOTICE -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+        AnnouncementType.EVENT -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+    }
+    Surface(
+        color = bg,
+        shape = RoundedCornerShape(10.dp),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = type.icon(),
+                contentDescription = type.arabicLabel,
+                tint = fg,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = type.arabicLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = fg,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@Composable
+fun PinnedAnnouncementBadge(modifier: Modifier = Modifier) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.PushPin,
+                contentDescription = "إعلان مثبت",
+                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.size(13.dp)
+            )
+            Text(
+                text = "مثبت",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                fontWeight = FontWeight.Bold
             )
         }
     }
@@ -390,4 +473,70 @@ fun FlutterPillSearchBar(
         }
     }
 }
+
+@Composable
+fun UploadProgressCard(
+    progress: Float,
+    statusLabel: String,
+    completedFiles: Int,
+    totalFiles: Int,
+    modifier: Modifier = Modifier
+) {
+    val clampedProgress = progress.coerceIn(0f, 1f)
+    val percent = (clampedProgress * 100f).toInt()
+    Surface(
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("cloud_upload_progress_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CloudUpload,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = statusLabel.ifBlank { "جارٍ رفع الملف إلى التخزين السحابي..." },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                val countPrefix = if (totalFiles > 1) "$completedFiles/$totalFiles • " else ""
+                Text(
+                    text = "$countPrefix$percent%",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            LinearProgressIndicator(
+                progress = { clampedProgress },
+                strokeCap = StrokeCap.Round,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+            )
+        }
+    }
+}
+
 

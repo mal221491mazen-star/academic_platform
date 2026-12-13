@@ -121,6 +121,12 @@ fun TasksScreen(
     tasksState: UiState<List<AcademicTask>>,
     selectedManagementDeptId: String,
     isBusy: Boolean,
+    estimateAudienceCount: (
+        departmentId: String,
+        majorId: String,
+        groupId: String,
+        academicYear: AcademicYear
+    ) -> Int = { _, _, _, _ -> 0 },
     onSelectDepartment: (String) -> Unit,
     onToggleTaskCompleted: (AcademicTask, Boolean) -> Unit,
     onSaveTask: (
@@ -140,19 +146,24 @@ fun TasksScreen(
         points: Int,
         instructorName: String,
         submissionMethod: String,
+        notifyAudience: Boolean,
         onSaved: () -> Unit
     ) -> Unit,
     onDeleteTask: (AcademicTask) -> Unit,
     onSeedSampleTasks: () -> Unit,
     onShowMessage: (String) -> Unit = {},
+    initialTaskIdToOpen: String? = null,
+    onConsumedInitialTask: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val canViewManagementScope = profile.isStaff || profile.isFacultyMember
     val activeDeptId = remember(profile, selectedManagementDeptId, departments) {
         when {
             profile.isSystemAdmin -> selectedManagementDeptId.ifBlank { profile.departmentId.ifBlank { departments.firstOrNull()?.id.orEmpty() } }
-            profile.isDepartmentHead || profile.isDean -> selectedManagementDeptId.takeIf { it in profile.assignedDepartmentIds }
-                ?: profile.assignedDepartmentIds.firstOrNull().orEmpty()
+            profile.isDepartmentHead || profile.isDean || profile.isFacultyMember ->
+                selectedManagementDeptId.takeIf { it in profile.assignedDepartmentIds }
+                    ?: profile.assignedDepartmentIds.firstOrNull().orEmpty()
             else -> profile.departmentId
         }
     }
@@ -186,20 +197,43 @@ fun TasksScreen(
         }
     }
 
-    val allScopedTasks = remember(tasksState, profile, activeDeptId) {
+    val allScopedTasks = remember(tasksState, canViewManagementScope, activeDeptId) {
         val list = (tasksState as? UiState.Success)?.data.orEmpty()
         list.filter { task ->
-            (profile.isStaff || task.active) &&
+            (canViewManagementScope || task.active) &&
                 (activeDeptId.isBlank() || task.departmentId == activeDeptId)
         }
     }
 
-    LaunchedEffect(allScopedTasks, remindersEnabled, hasNotificationPermission) {
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, context) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                hasNotificationPermission = AcademicNotificationHelper.hasNotificationPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(allScopedTasks, remindersEnabled, hasNotificationPermission, profile.notificationsEnabled) {
         trackedRemindersCount = AcademicNotificationHelper.sync24HourTaskReminders(
             context = context,
             tasks = allScopedTasks,
-            enabled = remindersEnabled
+            enabled = remindersEnabled && profile.notificationsEnabled
         )
+    }
+
+    LaunchedEffect(initialTaskIdToOpen, allScopedTasks, tasksState) {
+        val targetId = initialTaskIdToOpen?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val matched = allScopedTasks.firstOrNull { it.id == targetId }
+            ?: (tasksState as? UiState.Success)?.data?.firstOrNull { it.id == targetId }
+        if (matched != null) {
+            detailTask = matched
+            onConsumedInitialTask()
+        } else if (tasksState is UiState.Success || tasksState is UiState.Error) {
+            onConsumedInitialTask()
+        }
     }
 
     val now = System.currentTimeMillis()
@@ -268,7 +302,7 @@ fun TasksScreen(
                     )
                 }
 
-                if (profile.isStaff && departments.size > 1) {
+                if (canViewManagementScope && departments.size > 1) {
                     val allowedDepts = if (profile.isSystemAdmin) departments
                     else departments.filter { it.id in profile.assignedDepartmentIds }
                     if (allowedDepts.size > 1) {
@@ -289,6 +323,7 @@ fun TasksScreen(
                 item {
                     Task24HourReminderCard(
                         remindersEnabled = remindersEnabled,
+                        accountNotificationsEnabled = profile.notificationsEnabled,
                         hasPermission = hasNotificationPermission,
                         dueWithin24hCount = dueWithin24hCount,
                         trackedCount = trackedRemindersCount,
@@ -363,7 +398,7 @@ fun TasksScreen(
                     )
                 }
 
-                if (profile.canManageDepartment(activeDeptId)) {
+                if (profile.canCreateAnyCourseContent(activeDeptId)) {
                     item {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -382,7 +417,7 @@ fun TasksScreen(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("إضافة مهمة جديدة")
                             }
-                            if (allScopedTasks.isEmpty()) {
+                            if (profile.canManageDepartment(activeDeptId) && allScopedTasks.isEmpty()) {
                                 OutlinedButton(
                                     onClick = onSeedSampleTasks,
                                     enabled = !isBusy,
@@ -486,7 +521,7 @@ fun TasksScreen(
             deptName = deptName,
             majorName = majorName,
             groupName = groupName,
-            canManage = profile.canManageDepartment(currentDetail.departmentId),
+            canManage = profile.canManageCourse(currentDetail.departmentId, currentDetail.courseCode),
             isBusy = isBusy,
             onToggleCompleted = {
                 onToggleTaskCompleted(currentDetail, !currentDetail.completed)
@@ -513,10 +548,11 @@ fun TasksScreen(
             majors = majors,
             studyGroups = studyGroups,
             isBusy = isBusy,
+            estimateAudienceCount = estimateAudienceCount,
             onDismiss = { showEditorDialog = false },
-            onSave = { id, title, desc, code, name, type, prio, colId, deptId, majId, grpId, year, due, pts, instr, method ->
+            onSave = { id, title, desc, code, name, type, prio, colId, deptId, majId, grpId, year, due, pts, instr, method, notify ->
                 onSaveTask(
-                    id, title, desc, code, name, type, prio, colId, deptId, majId, grpId, year, due, pts, instr, method
+                    id, title, desc, code, name, type, prio, colId, deptId, majId, grpId, year, due, pts, instr, method, notify
                 ) {
                     showEditorDialog = false
                     editingTask = null
@@ -697,6 +733,7 @@ private fun HeaderPresetChip(
 @Composable
 private fun Task24HourReminderCard(
     remindersEnabled: Boolean,
+    accountNotificationsEnabled: Boolean = true,
     hasPermission: Boolean,
     dueWithin24hCount: Int,
     trackedCount: Int,
@@ -704,13 +741,14 @@ private fun Task24HourReminderCard(
     onRequestPermission: () -> Unit,
     onCheckAndNotifyNow: () -> Unit
 ) {
+    val effectiveEnabled = remindersEnabled && accountNotificationsEnabled
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
         shape = RoundedCornerShape(18.dp),
         border = BorderStroke(
             width = 1.dp,
-            color = if (dueWithin24hCount > 0 && remindersEnabled) {
+            color = if (dueWithin24hCount > 0 && effectiveEnabled) {
                 StatusPendingFg.copy(alpha = 0.4f)
             } else {
                 MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
@@ -730,7 +768,7 @@ private fun Task24HourReminderCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
-                    color = if (remindersEnabled) {
+                    color = if (effectiveEnabled) {
                         if (dueWithin24hCount > 0) StatusPendingBg else MaterialTheme.colorScheme.primaryContainer
                     } else {
                         MaterialTheme.colorScheme.surfaceVariant
@@ -740,9 +778,9 @@ private fun Task24HourReminderCard(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = if (remindersEnabled) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
+                            imageVector = if (effectiveEnabled) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
                             contentDescription = null,
-                            tint = if (remindersEnabled) {
+                            tint = if (effectiveEnabled) {
                                 if (dueWithin24hCount > 0) StatusPendingFg else MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
@@ -762,6 +800,7 @@ private fun Task24HourReminderCard(
                     Text(
                         text = when {
                             !hasPermission -> "يلزم السماح بالإشعارات لتفعيل تنبيهات المواعيد النهائية."
+                            !accountNotificationsEnabled -> "تنبيهات القسم متوقفة من إعدادات الحساب؛ فعّلها من الملف الأكاديمي."
                             !remindersEnabled -> "التنبيهات المحلية للمهام متوقفة حاليًا."
                             dueWithin24hCount > 0 -> "لديك $dueWithin24hCount مهام مستحقة خلال 24 ساعة قادمة."
                             trackedCount > 0 -> "تمت جدولة التذكير تلقائيًا لـ $trackedCount مهام قبل 24 ساعة من موعدها."
@@ -795,7 +834,7 @@ private fun Task24HourReminderCard(
                 } else {
                     OutlinedButton(
                         onClick = onCheckAndNotifyNow,
-                        enabled = remindersEnabled,
+                        enabled = effectiveEnabled,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.testTag("task_trigger_24h_check_btn")
                     ) {

@@ -12,10 +12,12 @@ import com.example.domain.model.PostAttachment
 import com.example.domain.model.PostCategory
 import com.example.domain.model.PostStatus
 import com.example.domain.model.AcademicPost
+import com.example.domain.model.AcademicPostScope
 import com.example.domain.model.AcademicTask
 import com.example.domain.model.AuditLogEntry
 import com.example.domain.model.CourseScheduleEntry
 import com.example.domain.model.RegulationDocument
+import com.example.domain.model.RegulationScope
 import com.example.domain.model.StudentRosterEntry
 import com.example.domain.model.StudentVerificationMethod
 import com.example.domain.model.StudyGroup
@@ -92,7 +94,8 @@ interface UserProfileRepository {
     suspend fun ensureBootstrappedAdminProfile(session: AuthUserSession): Result<Unit>
     suspend fun updateVerificationStatus(
         targetUid: String,
-        newStatus: VerificationStatus
+        newStatus: VerificationStatus,
+        reason: String = ""
     ): Result<Unit>
     suspend fun updateAffiliationByStaff(
         targetUid: String,
@@ -107,7 +110,11 @@ interface UserProfileRepository {
         role: UserRole,
         verificationStatus: VerificationStatus,
         assignedDepartmentIds: List<String>,
-        canManageDepartmentHeads: Boolean = false
+        canManageDepartmentHeads: Boolean = false,
+        assignedCourseCodes: List<String> = emptyList(),
+        canApproveStudents: Boolean = false,
+        canManageContentAndSchedules: Boolean = false,
+        delegationExpiresAtMillis: Long = 0L
     ): Result<Unit>
     suspend fun updateNotificationsEnabled(uid: String, enabled: Boolean): Result<Unit>
 }
@@ -122,6 +129,11 @@ interface PostRepository {
     suspend fun updatePostStatus(
         postId: String,
         newStatus: PostStatus,
+        updatedByUid: String
+    ): Result<Unit>
+    suspend fun updatePostPinned(
+        postId: String,
+        pinned: Boolean,
         updatedByUid: String
     ): Result<Unit>
     suspend fun seedInitialAnnouncementsIfEmpty(
@@ -181,10 +193,57 @@ interface ScheduleRepository {
     suspend fun seedInitialScheduleIfEmpty(creatorUid: String, departmentId: String? = null): Result<Unit>
 }
 
+data class UploadedFileResult(
+    val storagePath: String,
+    val downloadUrl: String,
+    val sanitizedFileName: String,
+    val sizeBytes: Long,
+    val mimeType: String
+)
+
+interface CloudStorageRepository {
+    suspend fun uploadRegulationPdf(
+        localUriString: String,
+        scope: RegulationScope,
+        departmentId: String,
+        regulationId: String,
+        originalFileName: String,
+        onProgress: (Float) -> Unit = {}
+    ): Result<UploadedFileResult>
+
+    suspend fun uploadPostAttachment(
+        localUriString: String,
+        scope: AcademicPostScope,
+        departmentId: String,
+        postId: String,
+        originalFileName: String,
+        mimeType: String,
+        onProgress: (Float) -> Unit = {}
+    ): Result<UploadedFileResult>
+
+    suspend fun uploadTaskAttachment(
+        localUriString: String,
+        departmentId: String,
+        taskId: String,
+        originalFileName: String,
+        mimeType: String,
+        onProgress: (Float) -> Unit = {}
+    ): Result<UploadedFileResult>
+
+    suspend fun downloadStorageFile(
+        urlOrReference: String,
+        destinationFile: java.io.File,
+        onProgress: (Float) -> Unit = {}
+    ): Result<java.io.File>
+
+    fun isFirebaseStorageUrl(urlOrRef: String): Boolean
+}
+
 interface RegulationRepository {
     fun observeRegulationsForStudent(departmentId: String): Flow<List<RegulationDocument>>
     fun observeRegulationsForDepartmentHead(assignedDepartmentIds: List<String>): Flow<List<RegulationDocument>>
     fun observeAllRegulations(): Flow<List<RegulationDocument>>
+    fun allocateRegulationId(): String
     suspend fun saveRegulation(regulation: RegulationDocument, isNew: Boolean): Result<String>
     suspend fun deleteRegulation(regulationId: String): Result<Unit>
     suspend fun seedInitialRegulationsIfEmpty(creatorUid: String, departmentId: String? = null): Result<Unit>

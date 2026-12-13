@@ -12,10 +12,12 @@ import com.example.domain.importer.ScheduleImportRowStatus
 import com.example.domain.importer.StudentRosterImportAnalysis
 import com.example.domain.importer.StudentRosterImportAnalyzer
 import com.example.domain.model.AcademicPost
+import com.example.domain.model.AcademicPostScope
 import com.example.domain.model.AcademicTask
 import com.example.domain.model.AcademicTaskType
 import com.example.domain.model.AcademicYear
 import com.example.domain.model.AffiliationChangeRequest
+import com.example.domain.model.AnnouncementType
 import com.example.domain.model.AffiliationRequestStatus
 import com.example.domain.model.AuditLogEntry
 import com.example.domain.model.College
@@ -41,6 +43,7 @@ import com.example.domain.model.WeekdayArabic
 import com.example.domain.repository.AcademicCatalogRepository
 import com.example.domain.repository.AuditLogRepository
 import com.example.domain.repository.AuthRepository
+import com.example.domain.repository.CloudStorageRepository
 import com.example.domain.repository.NotificationRepository
 import com.example.domain.repository.PostRepository
 import com.example.domain.repository.RegulationRepository
@@ -55,6 +58,8 @@ import com.example.domain.usecase.CommitStudentRosterImportUseCase
 import com.example.domain.usecase.DeleteAcademicTaskUseCase
 import com.example.domain.usecase.DeleteCourseScheduleUseCase
 import com.example.domain.usecase.DeleteRegulationUseCase
+import com.example.domain.usecase.GovernanceReportExporter
+import com.example.domain.usecase.RecordRegulationOpenedUseCase
 import com.example.domain.usecase.ReviewAffiliationChangeRequestUseCase
 import com.example.domain.usecase.ReviewStudentEnrollmentUseCase
 import com.example.domain.usecase.SaveAcademicPostUseCase
@@ -65,6 +70,7 @@ import com.example.domain.usecase.SaveStudyGroupUseCase
 import com.example.domain.usecase.SchedulePublishCommitResult
 import com.example.domain.usecase.StudentRosterCommitResult
 import com.example.domain.usecase.SubmitAffiliationChangeRequestUseCase
+import com.example.domain.usecase.ToggleAnnouncementPinUseCase
 import com.example.domain.usecase.ToggleTaskCompletionUseCase
 import com.example.presentation.common.AcademicNotificationHelper
 import com.example.presentation.common.SpreadsheetUriReader
@@ -79,6 +85,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -102,6 +109,14 @@ data class ScheduleImportUiState(
     val commitResult: SchedulePublishCommitResult? = null
 )
 
+data class UploadProgressState(
+    val isUploading: Boolean = false,
+    val progress: Float = 0f,
+    val statusLabel: String = "",
+    val completedFiles: Int = 0,
+    val totalFiles: Int = 0
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainPortalViewModel(
     private val initialProfile: UserProfile,
@@ -115,8 +130,10 @@ class MainPortalViewModel(
     private val regulationRepository: RegulationRepository,
     private val taskRepository: TaskRepository,
     private val rosterAndImportRepository: RosterAndImportRepository,
+    private val cloudStorageRepository: CloudStorageRepository,
     private val saveAcademicPostUseCase: SaveAcademicPostUseCase,
     private val changePostStatusUseCase: ChangePostStatusUseCase,
+    private val toggleAnnouncementPinUseCase: ToggleAnnouncementPinUseCase,
     private val reviewStudentEnrollmentUseCase: ReviewStudentEnrollmentUseCase,
     private val assignDepartmentRoleUseCase: AssignDepartmentRoleUseCase,
     private val saveCourseScheduleUseCase: SaveCourseScheduleUseCase,
@@ -130,7 +147,8 @@ class MainPortalViewModel(
     private val commitStudentRosterImportUseCase: CommitStudentRosterImportUseCase,
     private val commitScheduleImportWithNotificationUseCase: CommitScheduleImportWithNotificationUseCase,
     private val submitAffiliationChangeRequestUseCase: SubmitAffiliationChangeRequestUseCase,
-    private val reviewAffiliationChangeRequestUseCase: ReviewAffiliationChangeRequestUseCase
+    private val reviewAffiliationChangeRequestUseCase: ReviewAffiliationChangeRequestUseCase,
+    private val recordRegulationOpenedUseCase: RecordRegulationOpenedUseCase
 ) : ViewModel() {
 
     private val _selectedManagementDeptId = MutableStateFlow(
@@ -149,6 +167,9 @@ class MainPortalViewModel(
 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private val _uploadProgress = MutableStateFlow(UploadProgressState())
+    val uploadProgress: StateFlow<UploadProgressState> = _uploadProgress.asStateFlow()
 
     private val _studentImportUiState = MutableStateFlow(StudentImportUiState())
     val studentImportUiState: StateFlow<StudentImportUiState> = _studentImportUiState.asStateFlow()
@@ -170,7 +191,7 @@ class MainPortalViewModel(
     init {
         viewModelScope.launch {
             profile.collect { current ->
-                if (current.isDepartmentHead || current.isDean) {
+                if (current.isDepartmentHead || current.isDean || current.isFacultyMember) {
                     val active = _selectedManagementDeptId.value
                     if (active.isBlank() || active !in current.assignedDepartmentIds) {
                         _selectedManagementDeptId.value = current.assignedDepartmentIds.firstOrNull().orEmpty()
@@ -186,7 +207,7 @@ class MainPortalViewModel(
         current.isSystemAdmin -> _selectedManagementDeptId.value.ifBlank {
             current.departmentId.ifBlank { departments.value.firstOrNull()?.id.orEmpty() }
         }
-        current.isDepartmentHead || current.isDean -> _selectedManagementDeptId.value
+        current.isDepartmentHead || current.isDean || current.isFacultyMember -> _selectedManagementDeptId.value
             .takeIf { it in current.assignedDepartmentIds }
             ?: current.assignedDepartmentIds.firstOrNull().orEmpty()
         else -> current.departmentId
@@ -201,6 +222,7 @@ class MainPortalViewModel(
             unwrapFirestoreError(error)
             emit(emptyList())
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val departments: StateFlow<List<Department>> = catalogRepository.observeDepartments(includeInactive = initialProfile.isSystemAdmin)
@@ -208,6 +230,7 @@ class MainPortalViewModel(
             unwrapFirestoreError(error)
             emit(emptyList())
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val majors: StateFlow<List<Major>> = catalogRepository.observeMajors(includeInactive = initialProfile.isSystemAdmin)
@@ -215,6 +238,7 @@ class MainPortalViewModel(
             unwrapFirestoreError(error)
             emit(emptyList())
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val studyGroups: StateFlow<List<StudyGroup>> = catalogRepository.observeStudyGroups(includeInactive = initialProfile.isSystemAdmin)
@@ -222,6 +246,7 @@ class MainPortalViewModel(
             unwrapFirestoreError(error)
             emit(emptyList())
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val postsState: StateFlow<UiState<List<AcademicPost>>> = combine(
@@ -231,7 +256,7 @@ class MainPortalViewModel(
         .flatMapLatest { (currentProfile, mgmtDeptId) ->
             when {
                 currentProfile.isSystemAdmin -> postRepository.observeAllPosts()
-                currentProfile.isDepartmentHead || currentProfile.isDean -> {
+                currentProfile.isDepartmentHead || currentProfile.isDean || currentProfile.isFacultyMember -> {
                     val targetDept = resolveStaffScopedDeptId(currentProfile, mgmtDeptId)
                     if (targetDept.isBlank()) flowOf(emptyList())
                     else postRepository.observeDepartmentPosts(targetDept)
@@ -245,6 +270,7 @@ class MainPortalViewModel(
             Log.w(TAG, "Error observing posts", root)
             emit(UiState.Error(root.localizedMessage ?: "تعذر تحميل المنشورات."))
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     val notificationsState: StateFlow<UiState<List<TargetedNotification>>> = combine(
@@ -254,7 +280,7 @@ class MainPortalViewModel(
         .flatMapLatest { (currentProfile, mgmtDeptId) ->
             when {
                 currentProfile.isSystemAdmin -> notificationRepository.observeAllNotifications()
-                currentProfile.isDepartmentHead || currentProfile.isDean -> {
+                currentProfile.isDepartmentHead || currentProfile.isDean || currentProfile.isFacultyMember -> {
                     val targetDept = resolveStaffScopedDeptId(currentProfile, mgmtDeptId)
                     if (targetDept.isBlank()) flowOf(emptyList())
                     else notificationRepository.observeDepartmentNotifications(targetDept)
@@ -268,6 +294,7 @@ class MainPortalViewModel(
             Log.w(TAG, "Error observing notifications", root)
             emit(UiState.Error(root.localizedMessage ?: "تعذر تحميل التنبيهات."))
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     val managedUsersState: StateFlow<UiState<List<UserProfile>>> = combine(
@@ -291,6 +318,7 @@ class MainPortalViewModel(
             Log.w(TAG, "Error observing managed users", root)
             emit(UiState.Error(root.localizedMessage ?: "تعذر تحميل قائمة المستخدمين."))
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     val auditLogsState: StateFlow<UiState<List<AuditLogEntry>>> = combine(
@@ -314,6 +342,7 @@ class MainPortalViewModel(
             Log.w(TAG, "Error observing audit logs", root)
             emit(UiState.Error(root.localizedMessage ?: "تعذر تحميل سجل التدقيق."))
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     val schedulesState: StateFlow<UiState<List<CourseScheduleEntry>>> = combine(
@@ -323,10 +352,10 @@ class MainPortalViewModel(
         .flatMapLatest { (currentProfile, mgmtDeptId) ->
             when {
                 currentProfile.isSystemAdmin -> scheduleRepository.observeAllSchedules()
-                currentProfile.isDepartmentHead || currentProfile.isDean -> {
+                currentProfile.isDepartmentHead || currentProfile.isDean || currentProfile.isFacultyMember -> {
                     val targetDept = resolveStaffScopedDeptId(currentProfile, mgmtDeptId)
                     if (targetDept.isBlank()) flowOf(emptyList())
-                    else scheduleRepository.observeDepartmentSchedule(targetDept, includeInactive = true)
+                    else scheduleRepository.observeDepartmentSchedule(targetDept, includeInactive = currentProfile.isStaff)
                 }
                 else -> scheduleRepository.observeStudentSchedule(currentProfile)
             }
@@ -337,6 +366,7 @@ class MainPortalViewModel(
             Log.w(TAG, "Error observing schedules", root)
             emit(UiState.Error(root.localizedMessage ?: "تعذر تحميل الجدول الأسبوعي."))
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     val announcementsState: StateFlow<UiState<List<AcademicPost>>> = combine(
@@ -352,15 +382,15 @@ class MainPortalViewModel(
             Log.w(TAG, "Error observing announcements", root)
             emit(UiState.Error(root.localizedMessage ?: "تعذر تحميل إعلانات القسم."))
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     val regulationsState: StateFlow<UiState<List<RegulationDocument>>> = profile
         .flatMapLatest { currentProfile ->
             when {
                 currentProfile.isSystemAdmin -> regulationRepository.observeAllRegulations()
-                currentProfile.isDepartmentHead || currentProfile.isDean -> regulationRepository.observeRegulationsForDepartmentHead(
-                    currentProfile.assignedDepartmentIds
-                )
+                currentProfile.isDepartmentHead || currentProfile.isDean || currentProfile.isFacultyMember ->
+                    regulationRepository.observeRegulationsForDepartmentHead(currentProfile.assignedDepartmentIds)
                 else -> regulationRepository.observeRegulationsForStudent(currentProfile.departmentId)
             }
         }
@@ -370,6 +400,7 @@ class MainPortalViewModel(
             Log.w(TAG, "Error observing regulations", root)
             emit(UiState.Error(root.localizedMessage ?: "تعذر تحميل اللوائح الأكاديمية."))
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     val tasksState: StateFlow<UiState<List<AcademicTask>>> = combine(
@@ -379,7 +410,7 @@ class MainPortalViewModel(
         .flatMapLatest { (currentProfile, mgmtDeptId) ->
             when {
                 currentProfile.isSystemAdmin -> taskRepository.observeAllTasks()
-                currentProfile.isDepartmentHead || currentProfile.isDean -> {
+                currentProfile.isDepartmentHead || currentProfile.isDean || currentProfile.isFacultyMember -> {
                     val targetDept = resolveStaffScopedDeptId(currentProfile, mgmtDeptId)
                     if (targetDept.isBlank()) flowOf(emptyList())
                     else taskRepository.observeDepartmentTasks(targetDept)
@@ -393,6 +424,7 @@ class MainPortalViewModel(
             Log.w(TAG, "Error observing tasks", root)
             emit(UiState.Error(root.localizedMessage ?: "تعذر تحميل المهام الأكاديمية."))
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     val departmentRosterState: StateFlow<UiState<List<StudentRosterEntry>>> = combine(
@@ -416,6 +448,7 @@ class MainPortalViewModel(
             Log.w(TAG, "Error observing roster", root)
             emit(UiState.Error(root.localizedMessage ?: "تعذر تحميل كشف طلاب القسم."))
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     val importBatchesState: StateFlow<UiState<List<ImportBatchRecord>>> = combine(
@@ -439,6 +472,7 @@ class MainPortalViewModel(
             Log.w(TAG, "Error observing import batches", root)
             emit(UiState.Error(root.localizedMessage ?: "تعذر تحميل سجل الاستيراد."))
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     val affiliationRequestsState: StateFlow<UiState<List<AffiliationChangeRequest>>> = combine(
@@ -462,6 +496,7 @@ class MainPortalViewModel(
             Log.w(TAG, "Error observing affiliation change requests", root)
             emit(UiState.Error(root.localizedMessage ?: "تعذر تحميل طلبات تعديل الانتساب."))
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     val notificationDispatchesState: StateFlow<UiState<List<NotificationDispatchLog>>> = combine(
@@ -485,16 +520,53 @@ class MainPortalViewModel(
             Log.w(TAG, "Error observing dispatch logs", root)
             emit(UiState.Error(root.localizedMessage ?: "تعذر تحميل تقارير الإشعارات."))
         }
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     fun dispatchDeviceAlertsIfNeeded(context: Context, notifications: List<TargetedNotification>, notificationsEnabled: Boolean) {
-        if (!notificationsEnabled) return
-        val firstBatch = seenNotificationIds.isEmpty()
-        notifications.forEach { item ->
-            val isNew = seenNotificationIds.add(item.id)
-            if (!firstBatch && isNew && !item.isRead && item.createdByUid != initialProfile.uid) {
-                AcademicNotificationHelper.showLocalAlertIfPermitted(context, item)
-            }
+        if (!notificationsEnabled || !AcademicNotificationHelper.hasNotificationPermission(context)) return
+
+        val uid = profile.value.uid.ifBlank { initialProfile.uid }
+        val persistedIds = AcademicNotificationHelper.getDispatchedNotificationIds(context, uid)
+        val isInitialEmission = seenNotificationIds.isEmpty()
+        val now = System.currentTimeMillis()
+        val recentWindowMs = 7L * 24L * 3600L * 1000L
+
+        val candidates = notifications.filter { item ->
+            !item.isRead &&
+                item.createdByUid != uid &&
+                item.id !in persistedIds &&
+                item.id !in seenNotificationIds
+        }
+
+        val toNotify = if (isInitialEmission) {
+            candidates.filter { item ->
+                item.createdAtMillis == 0L || (now - item.createdAtMillis) <= recentWindowMs
+            }.take(3)
+        } else {
+            candidates
+        }
+
+        toNotify.forEach { item ->
+            AcademicNotificationHelper.showLocalAlertIfPermitted(context, item)
+        }
+
+        val allIds = notifications.map { it.id }
+        seenNotificationIds.addAll(allIds)
+        AcademicNotificationHelper.markNotificationsDispatched(context, uid, allIds)
+    }
+
+    fun resolvePostForNotification(
+        postId: String,
+        onResult: (AcademicPost?) -> Unit
+    ) {
+        if (postId.isBlank()) {
+            onResult(null)
+            return
+        }
+        viewModelScope.launch {
+            val result = postRepository.getPostById(postId)
+            onResult(result.getOrNull())
         }
     }
 
@@ -519,6 +591,7 @@ class MainPortalViewModel(
     }
 
     fun markNotificationRead(notificationId: String) {
+        if (notificationId.isBlank()) return
         viewModelScope.launch {
             notificationRepository.markNotificationRead(profile.value.uid, notificationId)
         }
@@ -528,10 +601,16 @@ class MainPortalViewModel(
         val unread = notifications.filter { !it.isRead }
         if (unread.isEmpty()) return
         viewModelScope.launch {
+            var failed = 0
             unread.forEach { item ->
-                notificationRepository.markNotificationRead(profile.value.uid, item.id)
+                val res = notificationRepository.markNotificationRead(profile.value.uid, item.id)
+                if (res.isFailure) failed++
             }
-            _feedbackMessage.value = "تم تحديد جميع التنبيهات كمقروءة"
+            _feedbackMessage.value = if (failed == 0) {
+                "تم تحديد جميع التنبيهات كمقروءة"
+            } else {
+                "تعذر تحديد $failed تنبيهات كمقروءة"
+            }
         }
     }
 
@@ -541,6 +620,28 @@ class MainPortalViewModel(
                 .onSuccess { _feedbackMessage.value = if (enabled) "تم تفعيل التنبيهات" else "تم إيقاف التنبيهات" }
                 .onFailure { _feedbackMessage.value = it.localizedMessage ?: "تعذر تحديث الإعداد" }
         }
+    }
+
+    fun estimateAudienceCount(
+        scope: AcademicPostScope,
+        departmentId: String,
+        majorId: String,
+        groupId: String,
+        academicYear: AcademicYear,
+        isSharedCourse: Boolean
+    ): Int {
+        val approvedUsers = (managedUsersState.value as? UiState.Success)?.data.orEmpty()
+        val roster = (departmentRosterState.value as? UiState.Success)?.data.orEmpty()
+        return CommitScheduleImportWithNotificationUseCase.estimateTargetAudienceCount(
+            departmentId = departmentId,
+            majorId = majorId,
+            groupId = groupId,
+            academicYear = academicYear,
+            approvedUsers = approvedUsers,
+            roster = roster,
+            scope = scope,
+            isSharedCourse = isSharedCourse
+        )
     }
 
     fun savePost(
@@ -559,42 +660,229 @@ class MainPortalViewModel(
         taskInstructions: String?,
         attachments: List<PostAttachment>,
         notifyAudience: Boolean,
+        pinned: Boolean = false,
+        announcementType: AnnouncementType = AnnouncementType.GENERAL_NEWS,
+        scope: AcademicPostScope = existingPost?.scope ?: AcademicPostScope.DEPARTMENT,
+        courseCode: String = existingPost?.courseCode.orEmpty(),
+        isSharedCourse: Boolean = existingPost?.isSharedCourse ?: false,
         onSaved: (String) -> Unit
     ) {
         viewModelScope.launch {
             _isBusy.value = true
-            val result = saveAcademicPostUseCase(
-                actor = profile.value,
-                existingPostId = existingPost?.id,
-                title = title,
-                content = content,
-                category = category,
-                status = status,
-                collegeId = collegeId,
-                departmentId = departmentId,
-                majorId = majorId,
-                groupId = groupId,
-                academicYear = academicYear,
-                dueAtMillis = dueAtMillis,
-                courseName = courseName,
-                taskInstructions = taskInstructions,
-                attachments = attachments,
-                notifyAudience = notifyAudience,
-                existingCreatedByUid = existingPost?.createdByUid,
-                existingCreatedByName = existingPost?.createdByName,
-                existingCreatedAtMillis = existingPost?.createdAtMillis ?: 0L,
-                existingPublishedAtMillis = existingPost?.publishedAtMillis
-            )
-            _isBusy.value = false
-            result.onSuccess { postId ->
-                _feedbackMessage.value = when (status) {
-                    PostStatus.PUBLISHED -> if (notifyAudience) "تم نشر المنشور وإرسال التنبيه للجمهور المستهدف" else "تم نشر المنشور بنجاح"
-                    PostStatus.DRAFT -> "تم حفظ المسودة"
-                    else -> "تم تحديث المنشور"
+            try {
+                val localAttachments = attachments.filter {
+                    it.urlOrReference.trim().startsWith("content://", ignoreCase = true)
                 }
-                onSaved(postId)
+                if (localAttachments.isEmpty()) {
+                    val result = saveAcademicPostUseCase(
+                        actor = profile.value,
+                        existingPostId = existingPost?.id,
+                        title = title,
+                        content = content,
+                        category = category,
+                        status = status,
+                        collegeId = collegeId,
+                        departmentId = departmentId,
+                        majorId = majorId,
+                        groupId = groupId,
+                        academicYear = academicYear,
+                        dueAtMillis = dueAtMillis,
+                        courseName = courseName,
+                        taskInstructions = taskInstructions,
+                        attachments = attachments,
+                        notifyAudience = notifyAudience,
+                        pinned = pinned,
+                        announcementType = announcementType,
+                        scope = scope,
+                        courseCode = courseCode,
+                        isSharedCourse = isSharedCourse,
+                        existingCreatedByUid = existingPost?.createdByUid,
+                        existingCreatedByName = existingPost?.createdByName,
+                        existingCreatedAtMillis = existingPost?.createdAtMillis ?: 0L,
+                        existingPublishedAtMillis = existingPost?.publishedAtMillis
+                    )
+                    result.onSuccess { postId ->
+                        _feedbackMessage.value = when (status) {
+                            PostStatus.PUBLISHED -> if (notifyAudience) "تم نشر المنشور وإرسال التنبيه للجمهور المستهدف" else "تم نشر المنشور بنجاح"
+                            PostStatus.DRAFT -> "تم حفظ المسودة"
+                            else -> "تم تحديث المنشور"
+                        }
+                        onSaved(postId)
+                    }.onFailure { err ->
+                        _feedbackMessage.value = err.localizedMessage ?: "تعذر حفظ المنشور"
+                    }
+                    return@launch
+                }
+
+                // Validate attachment count, sizes, and MIME types upfront before creating a draft or uploading
+                if (attachments.size > AcademicPost.MAX_ATTACHMENTS) {
+                    _feedbackMessage.value = "الحد الأقصى للمرفقات هو ${AcademicPost.MAX_ATTACHMENTS} ملفات."
+                    return@launch
+                }
+                for (att in attachments) {
+                    if (att.sizeBytes > AcademicPost.MAX_ATTACHMENT_SIZE_BYTES) {
+                        _feedbackMessage.value = "الملف ${att.fileName} يتجاوز الحد الأقصى المسموح (10 م.ب)."
+                        return@launch
+                    }
+                    if (att.mimeType !in AcademicPost.ALLOWED_MIME_TYPES && !att.mimeType.startsWith("image/")) {
+                        _feedbackMessage.value = "نوع الملف ${att.fileName} غير مسموح به."
+                        return@launch
+                    }
+                }
+
+                val effectiveDeptId = if (scope == AcademicPostScope.UNIVERSITY) "" else departmentId
+                val cloudOnlyAttachments = attachments.filterNot {
+                    it.urlOrReference.trim().startsWith("content://", ignoreCase = true)
+                }
+
+                val createdNewDraft = existingPost == null || existingPost.id.isBlank()
+                val targetPostId = if (!createdNewDraft) {
+                    existingPost!!.id
+                } else {
+                    val draftResult = saveAcademicPostUseCase(
+                        actor = profile.value,
+                        existingPostId = null,
+                        title = title,
+                        content = content,
+                        category = category,
+                        status = PostStatus.DRAFT,
+                        collegeId = collegeId,
+                        departmentId = departmentId,
+                        majorId = majorId,
+                        groupId = groupId,
+                        academicYear = academicYear,
+                        dueAtMillis = dueAtMillis,
+                        courseName = courseName,
+                        taskInstructions = taskInstructions,
+                        attachments = cloudOnlyAttachments,
+                        notifyAudience = false,
+                        pinned = pinned,
+                        announcementType = announcementType,
+                        scope = scope,
+                        courseCode = courseCode,
+                        isSharedCourse = isSharedCourse,
+                        recordAudit = false
+                    )
+                    draftResult.getOrElse { err ->
+                        _feedbackMessage.value = err.localizedMessage ?: "تعذر حفظ المنشور"
+                        return@launch
+                    }
+                }
+
+                val totalFiles = localAttachments.size
+                var uploadedLocalCount = 0
+                val resolvedAttachments = mutableListOf<PostAttachment>()
+
+                for (att in attachments) {
+                    if (!att.urlOrReference.trim().startsWith("content://", ignoreCase = true)) {
+                        resolvedAttachments += att
+                        continue
+                    }
+                    val currentFileNumber = uploadedLocalCount + 1
+                    _uploadProgress.value = UploadProgressState(
+                        isUploading = true,
+                        progress = (uploadedLocalCount.toFloat() / totalFiles.toFloat()).coerceIn(0f, 1f),
+                        statusLabel = "جارٍ رفع المرفق ($currentFileNumber من $totalFiles): ${att.fileName}",
+                        completedFiles = uploadedLocalCount,
+                        totalFiles = totalFiles
+                    )
+                    val uploadRes = cloudStorageRepository.uploadPostAttachment(
+                        localUriString = att.urlOrReference.trim(),
+                        scope = scope,
+                        departmentId = effectiveDeptId,
+                        postId = targetPostId,
+                        originalFileName = att.fileName,
+                        mimeType = att.mimeType,
+                        onProgress = { fileFraction ->
+                            val overall = ((uploadedLocalCount + fileFraction) / totalFiles.toFloat())
+                                .coerceIn(0f, 1f)
+                            _uploadProgress.value = UploadProgressState(
+                                isUploading = true,
+                                progress = overall,
+                                statusLabel = "جارٍ رفع المرفق ($currentFileNumber من $totalFiles): ${att.fileName}",
+                                completedFiles = uploadedLocalCount,
+                                totalFiles = totalFiles
+                            )
+                        }
+                    )
+                    val uploaded = uploadRes.getOrElse { err ->
+                        _feedbackMessage.value = if (createdNewDraft) {
+                            "تعذر رفع المرفق «${att.fileName}»: ${err.localizedMessage ?: "خطأ غير متوقع"}. تم حفظ النص كمسودة."
+                        } else {
+                            "تعذر رفع المرفق «${att.fileName}»: ${err.localizedMessage ?: "خطأ غير متوقع"}."
+                        }
+                        return@launch
+                    }
+                    uploadedLocalCount++
+                    resolvedAttachments += att.copy(
+                        sizeBytes = uploaded.sizeBytes.coerceAtLeast(1L),
+                        mimeType = uploaded.mimeType,
+                        urlOrReference = uploaded.downloadUrl
+                    )
+                }
+
+                _uploadProgress.value = UploadProgressState(
+                    isUploading = true,
+                    progress = 1f,
+                    statusLabel = "جارٍ حفظ المنشور والمرفقات...",
+                    completedFiles = totalFiles,
+                    totalFiles = totalFiles
+                )
+
+                val finalResult = saveAcademicPostUseCase(
+                    actor = profile.value,
+                    existingPostId = targetPostId,
+                    title = title,
+                    content = content,
+                    category = category,
+                    status = status,
+                    collegeId = collegeId,
+                    departmentId = departmentId,
+                    majorId = majorId,
+                    groupId = groupId,
+                    academicYear = academicYear,
+                    dueAtMillis = dueAtMillis,
+                    courseName = courseName,
+                    taskInstructions = taskInstructions,
+                    attachments = resolvedAttachments,
+                    notifyAudience = notifyAudience,
+                    pinned = pinned,
+                    announcementType = announcementType,
+                    scope = scope,
+                    courseCode = courseCode,
+                    isSharedCourse = isSharedCourse,
+                    existingCreatedByUid = existingPost?.createdByUid ?: profile.value.uid,
+                    existingCreatedByName = existingPost?.createdByName ?: profile.value.displayName,
+                    existingCreatedAtMillis = existingPost?.createdAtMillis ?: 0L,
+                    existingPublishedAtMillis = existingPost?.publishedAtMillis,
+                    recordAudit = true
+                )
+                finalResult.onSuccess { postId ->
+                    _feedbackMessage.value = when (status) {
+                        PostStatus.PUBLISHED -> if (notifyAudience) "تم نشر المنشور ورفع المرفقات وإرسال التنبيه للجمهور المستهدف" else "تم نشر المنشور ورفع المرفقات بنجاح"
+                        PostStatus.DRAFT -> "تم حفظ المسودة ورفع المرفقات"
+                        else -> "تم تحديث المنشور"
+                    }
+                    onSaved(postId)
+                }.onFailure { err ->
+                    _feedbackMessage.value = err.localizedMessage ?: "تعذر حفظ المنشور بعد رفع المرفقات"
+                }
+            } finally {
+                _uploadProgress.value = UploadProgressState()
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun toggleAnnouncementPinned(post: AcademicPost, pinned: Boolean) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = toggleAnnouncementPinUseCase(profile.value, post, pinned)
+            _isBusy.value = false
+            res.onSuccess {
+                _feedbackMessage.value = if (pinned) "تم تثبيت الإعلان أعلى اللوحة" else "تم إلغاء تثبيت الإعلان"
             }.onFailure { err ->
-                _feedbackMessage.value = err.localizedMessage ?: "تعذر حفظ المنشور"
+                _feedbackMessage.value = err.localizedMessage ?: "تعذر تحديث حالة التثبيت"
             }
         }
     }
@@ -612,10 +900,10 @@ class MainPortalViewModel(
         }
     }
 
-    fun reviewStudent(student: UserProfile, newStatus: VerificationStatus) {
+    fun reviewStudent(student: UserProfile, newStatus: VerificationStatus, reason: String = "") {
         viewModelScope.launch {
             _isBusy.value = true
-            val res = reviewStudentEnrollmentUseCase(profile.value, student, newStatus)
+            val res = reviewStudentEnrollmentUseCase(profile.value, student, newStatus, reason)
             _isBusy.value = false
             res.onSuccess {
                 _feedbackMessage.value = "تم تحديث حالة ${student.displayName} إلى ${newStatus.arabicLabel}"
@@ -630,7 +918,11 @@ class MainPortalViewModel(
         role: UserRole,
         status: VerificationStatus,
         deptIds: List<String>,
-        canManageDepartmentHeads: Boolean = false
+        canManageDepartmentHeads: Boolean = false,
+        assignedCourseCodes: List<String> = emptyList(),
+        canApproveStudents: Boolean = false,
+        canManageContentAndSchedules: Boolean = false,
+        delegationExpiresAtMillis: Long = 0L
     ) {
         viewModelScope.launch {
             _isBusy.value = true
@@ -640,7 +932,11 @@ class MainPortalViewModel(
                 newRole = role,
                 newStatus = status,
                 assignedDepartmentIds = deptIds,
-                canManageDepartmentHeads = canManageDepartmentHeads
+                canManageDepartmentHeads = canManageDepartmentHeads,
+                assignedCourseCodes = assignedCourseCodes,
+                canApproveStudents = canApproveStudents,
+                canManageContentAndSchedules = canManageContentAndSchedules,
+                delegationExpiresAtMillis = delegationExpiresAtMillis
             )
             _isBusy.value = false
             res.onSuccess {
@@ -745,15 +1041,20 @@ class MainPortalViewModel(
             }
             parsedResult.onSuccess { spreadsheet ->
                 val existingRoster = (departmentRosterState.value as? UiState.Success)?.data.orEmpty()
-                val analysis = StudentRosterImportAnalyzer.analyze(
-                    spreadsheet = spreadsheet,
-                    actor = current,
-                    authorizedDepartmentId = departmentId,
-                    departments = departments.value,
-                    majors = majors.value,
-                    groups = studyGroups.value,
-                    existingRoster = existingRoster
-                )
+                val deptList = departments.value
+                val majorList = majors.value
+                val groupList = studyGroups.value
+                val analysis = withContext(Dispatchers.Default) {
+                    StudentRosterImportAnalyzer.analyze(
+                        spreadsheet = spreadsheet,
+                        actor = current,
+                        authorizedDepartmentId = departmentId,
+                        departments = deptList,
+                        majors = majorList,
+                        groups = groupList,
+                        existingRoster = existingRoster
+                    )
+                }
                 _studentImportUiState.update {
                     it.copy(isParsing = false, analysis = analysis, parseError = null)
                 }
@@ -819,31 +1120,37 @@ class MainPortalViewModel(
             }
             parsedResult.onSuccess { spreadsheet ->
                 val existingSchedules = (schedulesState.value as? UiState.Success)?.data.orEmpty()
-                val analysis = ScheduleImportAnalyzer.analyze(
-                    spreadsheet = spreadsheet,
-                    actor = current,
-                    authorizedDepartmentId = departmentId,
-                    departments = departments.value,
-                    majors = majors.value,
-                    groups = studyGroups.value,
-                    existingSchedules = existingSchedules,
-                    defaultAcademicTerm = defaultAcademicTerm.trim().ifBlank { "الفصل الحالي" }
-                )
-
-                val actionable = analysis.publishableEntries.mapNotNull { it.resolvedEntry }
-                val singleGroup = actionable.map { it.groupId }.distinct().let { if (it.size == 1) it.first() else "" }
-                val singleMajor = actionable.map { it.majorId }.distinct().let { if (it.size == 1) it.first() else "" }
-                val singleYear = actionable.map { it.academicYear }.distinct().let { if (it.size == 1) it.first() else AcademicYear.ALL }
+                val deptList = departments.value
+                val majorList = majors.value
+                val groupList = studyGroups.value
                 val approvedUsers = (managedUsersState.value as? UiState.Success)?.data.orEmpty()
                 val deptRoster = (departmentRosterState.value as? UiState.Success)?.data.orEmpty()
-                val estCount = CommitScheduleImportWithNotificationUseCase.estimateTargetAudienceCount(
-                    departmentId = departmentId,
-                    majorId = singleMajor,
-                    groupId = singleGroup,
-                    academicYear = singleYear,
-                    approvedUsers = approvedUsers,
-                    roster = deptRoster
-                )
+                val (analysis, estCount) = withContext(Dispatchers.Default) {
+                    val analyzed = ScheduleImportAnalyzer.analyze(
+                        spreadsheet = spreadsheet,
+                        actor = current,
+                        authorizedDepartmentId = departmentId,
+                        departments = deptList,
+                        majors = majorList,
+                        groups = groupList,
+                        existingSchedules = existingSchedules,
+                        defaultAcademicTerm = defaultAcademicTerm.trim().ifBlank { "الفصل الحالي" }
+                    )
+
+                    val actionable = analyzed.publishableEntries.mapNotNull { it.resolvedEntry }
+                    val singleGroup = actionable.map { it.groupId }.distinct().let { if (it.size == 1) it.first() else "" }
+                    val singleMajor = actionable.map { it.majorId }.distinct().let { if (it.size == 1) it.first() else "" }
+                    val singleYear = actionable.map { it.academicYear }.distinct().let { if (it.size == 1) it.first() else AcademicYear.ALL }
+                    val count = CommitScheduleImportWithNotificationUseCase.estimateTargetAudienceCount(
+                        departmentId = departmentId,
+                        majorId = singleMajor,
+                        groupId = singleGroup,
+                        academicYear = singleYear,
+                        approvedUsers = approvedUsers,
+                        roster = deptRoster
+                    )
+                    analyzed to count
+                }
 
                 _scheduleImportUiState.update {
                     it.copy(
@@ -1105,9 +1412,9 @@ class MainPortalViewModel(
             val res = deleteCourseScheduleUseCase(profile.value, entry)
             _isBusy.value = false
             res.onSuccess {
-                _feedbackMessage.value = "تم حذف المقرر من الجدول"
+                _feedbackMessage.value = "تمت أرشفة المقرر من الجدول"
             }.onFailure { err ->
-                _feedbackMessage.value = err.localizedMessage ?: "تعذر حذف المقرر"
+                _feedbackMessage.value = err.localizedMessage ?: "تعذر أرشفة المقرر"
             }
         }
     }
@@ -1168,28 +1475,113 @@ class MainPortalViewModel(
     ) {
         viewModelScope.launch {
             _isBusy.value = true
-            val res = saveRegulationUseCase(
-                actor = profile.value,
-                existingId = existingId,
-                title = title,
-                description = description,
-                documentCode = documentCode,
-                scope = scope,
-                collegeId = collegeId,
-                departmentId = departmentId,
-                academicLevel = academicLevel,
-                versionLabel = versionLabel,
-                fileName = fileName,
-                fileSizeBytes = fileSizeBytes,
-                pdfUrl = pdfUrl,
-                articleHighlights = articleHighlights
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _feedbackMessage.value = if (existingId.isNullOrBlank()) "تمت إضافة اللائحة بنجاح" else "تم تحديث اللائحة"
-                onSaved()
-            }.onFailure { err ->
-                _feedbackMessage.value = err.localizedMessage ?: "تعذر حفظ اللائحة"
+            try {
+                val actor = profile.value
+                val trimmedUrl = pdfUrl.trim()
+                val isLocalPdf = trimmedUrl.startsWith("content://", ignoreCase = true)
+
+                var finalPdfUrl = trimmedUrl
+                var finalSizeBytes = fileSizeBytes
+                var finalFileName = fileName
+                var preallocatedId: String? = null
+
+                if (isLocalPdf) {
+                    if (scope == RegulationScope.UNIVERSITY && !actor.isSystemAdmin) {
+                        _feedbackMessage.value = "نشر لوائح الجامعة متاح لمشرف النظام فقط."
+                        return@launch
+                    }
+                    if (scope == RegulationScope.DEPARTMENT && !actor.canManageDepartmentContentIn(departmentId)) {
+                        _feedbackMessage.value = "ليست لديك صلاحية إدارة لوائح هذا القسم."
+                        return@launch
+                    }
+                    if (title.trim().length !in 3..180) {
+                        _feedbackMessage.value = "يرجى إدخال عنوان واضح للائحة (3 أحرف على الأقل)."
+                        return@launch
+                    }
+                    if (description.trim().length !in 5..600) {
+                        _feedbackMessage.value = "يرجى إدخال وصف موجز للائحة (5 أحرف على الأقل)."
+                        return@launch
+                    }
+                    if (documentCode.trim().isBlank()) {
+                        _feedbackMessage.value = "يرجى إدخال رمز الوثيقة (مثال: REG-CS-01)."
+                        return@launch
+                    }
+
+                    val targetId = existingId?.takeIf { it.isNotBlank() }
+                        ?: regulationRepository.allocateRegulationId()
+                    preallocatedId = targetId
+                    val targetDept = if (scope == RegulationScope.UNIVERSITY) "" else departmentId
+                    val sourceName = fileName.trim().ifBlank { "${documentCode.trim().lowercase()}.pdf" }
+
+                    _uploadProgress.value = UploadProgressState(
+                        isUploading = true,
+                        progress = 0f,
+                        statusLabel = "جارٍ رفع ملف اللائحة ($sourceName)...",
+                        completedFiles = 0,
+                        totalFiles = 1
+                    )
+                    val uploadRes = cloudStorageRepository.uploadRegulationPdf(
+                        localUriString = trimmedUrl,
+                        scope = scope,
+                        departmentId = targetDept,
+                        regulationId = targetId,
+                        originalFileName = sourceName,
+                        onProgress = { fraction ->
+                            _uploadProgress.value = UploadProgressState(
+                                isUploading = true,
+                                progress = fraction,
+                                statusLabel = "جارٍ رفع ملف اللائحة ($sourceName)...",
+                                completedFiles = 0,
+                                totalFiles = 1
+                            )
+                        }
+                    )
+                    val uploaded = uploadRes.getOrElse { err ->
+                        _feedbackMessage.value = err.localizedMessage ?: "تعذر رفع ملف اللائحة PDF إلى السحابة."
+                        return@launch
+                    }
+                    finalPdfUrl = uploaded.downloadUrl
+                    finalSizeBytes = uploaded.sizeBytes
+                    finalFileName = fileName.trim().ifBlank { uploaded.sanitizedFileName }
+                    _uploadProgress.value = UploadProgressState(
+                        isUploading = true,
+                        progress = 1f,
+                        statusLabel = "جارٍ حفظ بيانات اللائحة...",
+                        completedFiles = 1,
+                        totalFiles = 1
+                    )
+                }
+
+                val res = saveRegulationUseCase(
+                    actor = actor,
+                    existingId = existingId,
+                    title = title,
+                    description = description,
+                    documentCode = documentCode,
+                    scope = scope,
+                    collegeId = collegeId,
+                    departmentId = departmentId,
+                    academicLevel = academicLevel,
+                    versionLabel = versionLabel,
+                    fileName = finalFileName,
+                    fileSizeBytes = finalSizeBytes,
+                    pdfUrl = finalPdfUrl,
+                    articleHighlights = articleHighlights,
+                    preallocatedId = preallocatedId
+                )
+                res.onSuccess {
+                    _feedbackMessage.value = if (existingId.isNullOrBlank()) {
+                        if (isLocalPdf) "تم رفع ملف PDF وحفظ اللائحة بنجاح" else "تمت إضافة اللائحة بنجاح"
+                    } else {
+                        if (isLocalPdf) "تم رفع ملف PDF وتحديث اللائحة بنجاح" else "تم تحديث اللائحة"
+                    }
+                    onSaved()
+                }.onFailure { err ->
+                    _feedbackMessage.value = err.localizedMessage ?: "تعذر حفظ اللائحة"
+                }
+            } finally {
+                _uploadProgress.value = UploadProgressState()
+                _isBusy.value = false
             }
         }
     }
@@ -1200,10 +1592,16 @@ class MainPortalViewModel(
             val res = deleteRegulationUseCase(profile.value, regulation)
             _isBusy.value = false
             res.onSuccess {
-                _feedbackMessage.value = "تم حذف اللائحة بنجاح"
+                _feedbackMessage.value = "تمت أرشفة اللائحة بنجاح"
             }.onFailure { err ->
-                _feedbackMessage.value = err.localizedMessage ?: "تعذر حذف اللائحة"
+                _feedbackMessage.value = err.localizedMessage ?: "تعذر أرشفة اللائحة"
             }
+        }
+    }
+
+    fun trackRegulationOpened(regulation: RegulationDocument, actionType: String) {
+        viewModelScope.launch {
+            recordRegulationOpenedUseCase(profile.value, regulation, actionType)
         }
     }
 
@@ -1262,6 +1660,7 @@ class MainPortalViewModel(
         points: Int,
         instructorName: String,
         submissionMethod: String,
+        notifyAudience: Boolean = true,
         onSaved: () -> Unit
     ) {
         viewModelScope.launch {
@@ -1283,11 +1682,17 @@ class MainPortalViewModel(
                 dueAtMillis = dueAtMillis,
                 points = points,
                 instructorName = instructorName,
-                submissionMethod = submissionMethod
+                submissionMethod = submissionMethod,
+                notifyAudience = notifyAudience
             )
             _isBusy.value = false
             res.onSuccess {
-                _feedbackMessage.value = if (existingId.isNullOrBlank()) "تمت إضافة المهمة بنجاح" else "تم تحديث المهمة"
+                _feedbackMessage.value = when {
+                    existingId.isNullOrBlank() && notifyAudience -> "تمت إضافة المهمة وإرسال التنبيه للطلاب"
+                    existingId.isNullOrBlank() -> "تمت إضافة المهمة بنجاح"
+                    notifyAudience -> "تم تحديث المهمة وإرسال التنبيه للطلاب"
+                    else -> "تم تحديث المهمة"
+                }
                 onSaved()
             }.onFailure { err ->
                 _feedbackMessage.value = err.localizedMessage ?: "تعذر حفظ المهمة"
@@ -1301,9 +1706,50 @@ class MainPortalViewModel(
             val res = deleteAcademicTaskUseCase(profile.value, task)
             _isBusy.value = false
             res.onSuccess {
-                _feedbackMessage.value = "تم حذف المهمة بنجاح"
+                _feedbackMessage.value = "تمت أرشفة المهمة بنجاح"
             }.onFailure { err ->
-                _feedbackMessage.value = err.localizedMessage ?: "تعذر حذف المهمة"
+                _feedbackMessage.value = err.localizedMessage ?: "تعذر أرشفة المهمة"
+            }
+        }
+    }
+
+    fun buildRoleScopedCsvReport(): Pair<String, String> {
+        val current = profile.value
+        val users = (managedUsersState.value as? UiState.Success)?.data.orEmpty()
+        val posts = (postsState.value as? UiState.Success)?.data.orEmpty()
+        val tasks = (tasksState.value as? UiState.Success)?.data.orEmpty()
+        val schedules = (schedulesState.value as? UiState.Success)?.data.orEmpty()
+        val regulations = (regulationsState.value as? UiState.Success)?.data.orEmpty()
+        val completedTaskIds = tasks.filter { it.completed }.map { it.id }.toSet()
+        val csvContent = GovernanceReportExporter.buildRoleScopedCsv(
+            actor = current,
+            departments = departments.value,
+            users = users,
+            posts = posts,
+            tasks = tasks,
+            schedules = schedules,
+            regulations = regulations,
+            completedTaskIds = completedTaskIds
+        )
+        val fileName = "academic_report_${current.role.name.lowercase()}.csv"
+        return fileName to csvContent
+    }
+
+    fun exportCsvToUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            val (_, csvContent) = buildRoleScopedCsvReport()
+            val writeResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(csvContent.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    } ?: error("تعذر فتح ملف التصدير")
+                }
+            }
+            writeResult.onSuccess {
+                _feedbackMessage.value = "تم تصدير التقرير بصيغة CSV الخالية من البيانات الحساسة بنجاح"
+            }.onFailure { err ->
+                _feedbackMessage.value = err.localizedMessage ?: "تعذر حفظ ملف التقرير CSV"
             }
         }
     }

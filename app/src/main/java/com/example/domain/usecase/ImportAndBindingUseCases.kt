@@ -6,6 +6,7 @@ import com.example.domain.importer.ScheduleImportRowStatus
 import com.example.domain.importer.StudentImportRowStatus
 import com.example.domain.importer.StudentRosterImportAnalysis
 import com.example.domain.model.AcademicPost
+import com.example.domain.model.AcademicPostScope
 import com.example.domain.model.AcademicYear
 import com.example.domain.model.AffiliationChangeRequest
 import com.example.domain.model.AffiliationRequestStatus
@@ -49,7 +50,7 @@ class SaveStudyGroupUseCase(
         actor: UserProfile,
         studyGroup: StudyGroup
     ): Result<Unit> {
-        if (!actor.canManageDepartment(studyGroup.departmentId)) {
+        if (!actor.canManageDepartmentContentIn(studyGroup.departmentId)) {
             return Result.failure(IllegalAccessException("ليست لديك صلاحية إدارة مجموعات هذا القسم."))
         }
         if (studyGroup.nameAr.trim().isEmpty()) {
@@ -108,7 +109,7 @@ class CommitStudentRosterImportUseCase(
         authorizedDepartmentId: String,
         preview: StudentRosterImportAnalysis
     ): Result<StudentRosterCommitResult> {
-        if (!actor.canManageDepartment(authorizedDepartmentId)) {
+        if (!actor.canManageDepartmentContentIn(authorizedDepartmentId)) {
             return Result.failure(IllegalAccessException("ليست لديك صلاحية استيراد كشوف طلاب هذا القسم."))
         }
         val actionable = preview.rows.filter {
@@ -217,7 +218,7 @@ class CommitScheduleImportWithNotificationUseCase(
         approvedDepartmentUsers: List<UserProfile>,
         departmentRoster: List<StudentRosterEntry>
     ): Result<SchedulePublishCommitResult> {
-        if (!actor.canManageDepartment(authorizedDepartmentId)) {
+        if (!actor.canManageDepartmentContentIn(authorizedDepartmentId)) {
             return Result.failure(IllegalAccessException("ليست لديك صلاحية استيراد أو نشر جدول هذا القسم."))
         }
         val creates = preview.rows.filter { it.status == ScheduleImportRowStatus.NEW }
@@ -420,21 +421,33 @@ class CommitScheduleImportWithNotificationUseCase(
             groupId: String,
             academicYear: AcademicYear,
             approvedUsers: List<UserProfile>,
-            roster: List<StudentRosterEntry>
+            roster: List<StudentRosterEntry>,
+            scope: AcademicPostScope = AcademicPostScope.DEPARTMENT,
+            isSharedCourse: Boolean = false
         ): Int {
+            if (scope == AcademicPostScope.UNIVERSITY) {
+                val matchingApproved = approvedUsers.count { u ->
+                    u.isApproved && !u.isStaff && !u.isFacultyMember
+                }
+                val matchingRoster = roster.count { it.active }
+                return maxOf(matchingApproved, matchingRoster)
+            }
+            val effectiveMajorId = if (isSharedCourse) "" else majorId
+            val effectiveGroupId = if (isSharedCourse) "" else groupId
             val matchingApproved = approvedUsers.count { u ->
                 u.isApproved &&
                     !u.isStaff &&
+                    !u.isFacultyMember &&
                     u.departmentId == departmentId &&
-                    (majorId.isBlank() || u.majorId == majorId) &&
-                    (groupId.isBlank() || u.groupId == groupId) &&
+                    (effectiveMajorId.isBlank() || u.majorId == effectiveMajorId) &&
+                    (effectiveGroupId.isBlank() || u.groupId == effectiveGroupId) &&
                     (academicYear == AcademicYear.ALL || u.academicYear == academicYear)
             }
             val matchingRoster = roster.count { r ->
                 r.active &&
                     r.departmentId == departmentId &&
-                    (majorId.isBlank() || r.majorId == majorId) &&
-                    (groupId.isBlank() || r.groupId == groupId) &&
+                    (effectiveMajorId.isBlank() || r.majorId == effectiveMajorId) &&
+                    (effectiveGroupId.isBlank() || r.groupId == effectiveGroupId) &&
                     (academicYear == AcademicYear.ALL || r.academicYear == academicYear)
             }
             return maxOf(matchingApproved, matchingRoster)
@@ -498,8 +511,8 @@ class ReviewAffiliationChangeRequestUseCase(
         decision: AffiliationRequestStatus,
         reviewNote: String
     ): Result<Unit> {
-        val canManage = actor.canManageDepartment(request.currentDepartmentId) ||
-            actor.canManageDepartment(request.requestedDepartmentId)
+        val canManage = actor.canApproveStudentsIn(request.currentDepartmentId) ||
+            actor.canApproveStudentsIn(request.requestedDepartmentId)
         if (!canManage) {
             return Result.failure(IllegalAccessException("ليست لديك صلاحية مراجعة طلبات تعديل الانتساب لهذا القسم."))
         }

@@ -1,6 +1,7 @@
 package com.example.domain.importer
 
 import java.io.ByteArrayInputStream
+import java.io.StringReader
 import java.nio.charset.Charset
 import java.util.Locale
 import java.util.zip.ZipInputStream
@@ -8,6 +9,7 @@ import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
 import org.w3c.dom.Node
+import org.xml.sax.InputSource
 
 data class ParsedSpreadsheet(
     val fileName: String,
@@ -336,9 +338,11 @@ object SpreadsheetParser {
         runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
         runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
         runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
-        isXIncludeAware = false
-        isExpandEntityReferences = false
-    }.newDocumentBuilder()
+        runCatching { isXIncludeAware = false }
+        runCatching { isExpandEntityReferences = false }
+    }.newDocumentBuilder().apply {
+        setEntityResolver { _, _ -> InputSource(StringReader("")) }
+    }
 
     private fun decodeUtf8WithBom(bytes: ByteArray): String {
         val offset = if (bytes.size >= 3 &&

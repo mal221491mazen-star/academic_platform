@@ -15,6 +15,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
@@ -110,6 +111,7 @@ class FirestoreScheduleRepository(
         }
         emitAll(
             db.collection("course_schedules")
+                .whereEqualTo("active", true)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
@@ -212,14 +214,20 @@ class FirestoreScheduleRepository(
     override suspend fun deleteScheduleEntry(scheduleId: String): Result<Unit> {
         val docPath = "course_schedules/$scheduleId"
         return try {
-            requireUserId()
+            val uid = requireUserId()
             require(scheduleId.isNotBlank())
-            db.collection("course_schedules").document(scheduleId).delete().await()
+            db.collection("course_schedules").document(scheduleId).update(
+                mapOf(
+                    "active" to false,
+                    "updatedByUid" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docPath)
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
         }
     }

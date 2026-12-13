@@ -171,9 +171,13 @@ fun ScheduleImportScreen(
                                     filePickerLauncher.launch(
                                         arrayOf(
                                             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                            "application/vnd.ms-excel",
+                                            "application/octet-stream",
+                                            "application/zip",
                                             "text/csv",
                                             "text/comma-separated-values",
-                                            "text/plain"
+                                            "text/plain",
+                                            "*/*"
                                         )
                                     )
                                 },

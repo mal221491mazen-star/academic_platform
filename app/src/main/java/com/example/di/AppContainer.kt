@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.data.repository.FirebaseAuthRepository
+import com.example.data.repository.FirebaseCloudStorageRepository
 import com.example.data.repository.FirestoreAuditLogRepository
 import com.example.data.repository.FirestoreCatalogRepository
 import com.example.data.repository.FirestoreNotificationRepository
@@ -16,6 +17,7 @@ import com.example.data.repository.FirestoreUserProfileRepository
 import com.example.domain.repository.AcademicCatalogRepository
 import com.example.domain.repository.AuditLogRepository
 import com.example.domain.repository.AuthRepository
+import com.example.domain.repository.CloudStorageRepository
 import com.example.domain.repository.NotificationRepository
 import com.example.domain.repository.PostRepository
 import com.example.domain.repository.RegulationRepository
@@ -32,6 +34,7 @@ import com.example.domain.usecase.CommitStudentRosterImportUseCase
 import com.example.domain.usecase.DeleteAcademicTaskUseCase
 import com.example.domain.usecase.DeleteCourseScheduleUseCase
 import com.example.domain.usecase.DeleteRegulationUseCase
+import com.example.domain.usecase.RecordRegulationOpenedUseCase
 import com.example.domain.usecase.ReviewAffiliationChangeRequestUseCase
 import com.example.domain.usecase.ReviewStudentEnrollmentUseCase
 import com.example.domain.usecase.SaveAcademicPostUseCase
@@ -41,8 +44,10 @@ import com.example.domain.usecase.SaveRegulationUseCase
 import com.example.domain.usecase.SaveStudyGroupUseCase
 import com.example.domain.usecase.SubmitAffiliationChangeRequestUseCase
 import com.example.domain.usecase.SubmitEnrollmentUseCase
+import com.example.domain.usecase.ToggleAnnouncementPinUseCase
 import com.example.domain.usecase.ToggleTaskCompletionUseCase
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.storage.FirebaseStorage
 
 class AppContainer(context: Context) {
     private val appContext = context.applicationContext
@@ -55,6 +60,14 @@ class AppContainer(context: Context) {
     val firestore: FirebaseFirestore by lazy {
         val databaseId = appContext.getString(R.string.firestore_database_id)
         FirebaseFirestore.getInstance(databaseId)
+    }
+
+    val firebaseStorage: FirebaseStorage by lazy {
+        FirebaseStorage.getInstance()
+    }
+
+    val cloudStorageRepository: CloudStorageRepository by lazy {
+        FirebaseCloudStorageRepository(appContext = appContext, storage = firebaseStorage)
     }
 
     val authRepository: AuthRepository by lazy {
@@ -109,6 +122,10 @@ class AppContainer(context: Context) {
         ChangePostStatusUseCase(postRepository, notificationRepository, auditLogRepository)
     }
 
+    val toggleAnnouncementPinUseCase: ToggleAnnouncementPinUseCase by lazy {
+        ToggleAnnouncementPinUseCase(postRepository, auditLogRepository)
+    }
+
     val reviewStudentEnrollmentUseCase: ReviewStudentEnrollmentUseCase by lazy {
         ReviewStudentEnrollmentUseCase(userProfileRepository, auditLogRepository)
     }
@@ -133,8 +150,12 @@ class AppContainer(context: Context) {
         DeleteRegulationUseCase(regulationRepository, auditLogRepository)
     }
 
+    val recordRegulationOpenedUseCase: RecordRegulationOpenedUseCase by lazy {
+        RecordRegulationOpenedUseCase(auditLogRepository)
+    }
+
     val saveAcademicTaskUseCase: SaveAcademicTaskUseCase by lazy {
-        SaveAcademicTaskUseCase(taskRepository, auditLogRepository)
+        SaveAcademicTaskUseCase(taskRepository, auditLogRepository, notificationRepository)
     }
 
     val deleteAcademicTaskUseCase: DeleteAcademicTaskUseCase by lazy {

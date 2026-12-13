@@ -18,6 +18,7 @@ import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -88,6 +89,33 @@ class FirestorePostRepository(
         )
     }
 
+    private fun observePublishedUniversityPosts(): Flow<List<AcademicPost>> = flow {
+        val uid = auth.currentUser?.uid
+        if (uid.isNullOrBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        emitAll(
+            db.collection("posts")
+                .whereEqualTo("status", PostStatus.PUBLISHED.name)
+                .whereEqualTo("audienceKey", AcademicPost.UNIVERSITY_AUDIENCE_KEY)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        PostDto::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).map { it.toDomain() }
+                }
+                .catch { error ->
+                    val unwrapped = unwrapFirestoreError(error)
+                    if (auth.currentUser?.uid == uid) {
+                        handleFirestoreError(unwrapped, OperationType.LIST, "posts")
+                    }
+                    throw unwrapped
+                }
+        )
+    }
+
     override fun observeAllPosts(): Flow<List<AcademicPost>> = flow {
         val uid = auth.currentUser?.uid
         if (uid.isNullOrBlank()) {
@@ -120,18 +148,32 @@ class FirestorePostRepository(
     ): Flow<List<AcademicPost>> {
         val baseFlow = when {
             profile.isSystemAdmin -> observeAllPosts()
-            profile.isDepartmentHead || profile.isDean -> {
+            profile.isDepartmentHead || profile.isDean || profile.isFacultyMember -> {
                 val targetDept = managementDeptId
                     ?.takeIf { it in profile.assignedDepartmentIds }
                     ?: profile.assignedDepartmentIds.firstOrNull().orEmpty()
-                if (targetDept.isBlank()) flow { emit(emptyList()) }
-                else observeDepartmentPosts(targetDept)
+                val uniFlow = observePublishedUniversityPosts()
+                if (targetDept.isBlank()) uniFlow
+                else combine(observeDepartmentPosts(targetDept), uniFlow) { deptPosts, uniPosts ->
+                    val visibleDeptPosts = if (profile.isFacultyMember) {
+                        deptPosts.filter { post ->
+                            post.status == PostStatus.PUBLISHED ||
+                                profile.canManageCourse(post.departmentId, post.courseCode)
+                        }
+                    } else {
+                        deptPosts
+                    }
+                    (visibleDeptPosts + uniPosts).distinctBy { it.id }
+                }
             }
             else -> observePublishedPostsForStudent(profile)
         }
         return baseFlow.map { posts ->
             posts.filter { it.category == com.example.domain.model.PostCategory.ANNOUNCEMENT }
-                .sortedByDescending { it.publishedAtMillis ?: it.updatedAtMillis }
+                .sortedWith(
+                    compareByDescending<AcademicPost> { it.pinned }
+                        .thenByDescending { it.publishedAtMillis ?: it.updatedAtMillis }
+                )
         }
     }
 
@@ -209,6 +251,30 @@ class FirestorePostRepository(
         }
     }
 
+    override suspend fun updatePostPinned(
+        postId: String,
+        pinned: Boolean,
+        updatedByUid: String
+    ): Result<Unit> {
+        val docPath = "posts/$postId"
+        return try {
+            val uid = requireUserId()
+            check(uid == updatedByUid)
+            val updates = mapOf<String, Any>(
+                "pinned" to pinned,
+                "updatedByUid" to uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("posts").document(postId).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     override suspend fun seedInitialAnnouncementsIfEmpty(
         creatorUid: String,
         creatorName: String,
@@ -262,6 +328,8 @@ object DefaultAnnouncementSeed {
             academicYear = com.example.domain.model.AcademicYear.ALL,
             audienceKey = AcademicPost.buildAudienceKey("dept_cs", "", com.example.domain.model.AcademicYear.ALL),
             notifyAudience = true,
+            pinned = true,
+            announcementType = com.example.domain.model.AnnouncementType.ACADEMIC_UPDATE,
             createdByUid = creatorUid,
             createdByName = creatorName,
             updatedByUid = creatorUid
@@ -278,6 +346,8 @@ object DefaultAnnouncementSeed {
             academicYear = com.example.domain.model.AcademicYear.YEAR_2,
             audienceKey = AcademicPost.buildAudienceKey("dept_cs", "major_ai", com.example.domain.model.AcademicYear.YEAR_2),
             notifyAudience = true,
+            pinned = false,
+            announcementType = com.example.domain.model.AnnouncementType.URGENT,
             createdByUid = creatorUid,
             createdByName = creatorName,
             updatedByUid = creatorUid
@@ -294,6 +364,8 @@ object DefaultAnnouncementSeed {
             academicYear = com.example.domain.model.AcademicYear.YEAR_4,
             audienceKey = AcademicPost.buildAudienceKey("dept_cs", "", com.example.domain.model.AcademicYear.YEAR_4),
             notifyAudience = true,
+            pinned = false,
+            announcementType = com.example.domain.model.AnnouncementType.GENERAL_NEWS,
             createdByUid = creatorUid,
             createdByName = creatorName,
             updatedByUid = creatorUid
@@ -310,6 +382,8 @@ object DefaultAnnouncementSeed {
             academicYear = com.example.domain.model.AcademicYear.ALL,
             audienceKey = AcademicPost.buildAudienceKey("dept_is", "", com.example.domain.model.AcademicYear.ALL),
             notifyAudience = true,
+            pinned = true,
+            announcementType = com.example.domain.model.AnnouncementType.EVENT,
             createdByUid = creatorUid,
             createdByName = creatorName,
             updatedByUid = creatorUid

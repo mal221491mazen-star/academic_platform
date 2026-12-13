@@ -105,6 +105,8 @@
         "taskInstructions": { "type": "string", "description": "Optional task instructions" },
         "attachments": { "type": "array", "description": "Validated attachment metadata list" },
         "notifyAudience": { "type": "boolean", "description": "Whether publishing emits a targeted notification" },
+        "pinned": { "type": "boolean", "description": "Whether announcement is pinned to the top of the board" },
+        "announcementType": { "type": "string", "enum": ["GENERAL_NEWS", "ACADEMIC_UPDATE", "URGENT", "EXAM_NOTICE", "EVENT"] },
         "createdByUid": { "type": "string", "description": "Creator UID" },
         "createdByName": { "type": "string", "description": "Creator display name" },
         "updatedByUid": { "type": "string", "description": "Last editor UID" },

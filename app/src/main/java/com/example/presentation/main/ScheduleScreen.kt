@@ -159,11 +159,13 @@ fun ScheduleScreen(
     onOpenSchedulePost: (AcademicPost) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val canViewManagementScope = profile.isStaff || profile.isFacultyMember
     val activeDeptId = remember(profile, selectedManagementDeptId, departments) {
         when {
             profile.isSystemAdmin -> selectedManagementDeptId.ifBlank { profile.departmentId.ifBlank { departments.firstOrNull()?.id.orEmpty() } }
-            profile.isDean || profile.isDepartmentHead -> selectedManagementDeptId.takeIf { it in profile.assignedDepartmentIds }
-                ?: profile.assignedDepartmentIds.firstOrNull().orEmpty()
+            profile.isDean || profile.isDepartmentHead || profile.isFacultyMember ->
+                selectedManagementDeptId.takeIf { it in profile.assignedDepartmentIds }
+                    ?: profile.assignedDepartmentIds.firstOrNull().orEmpty()
             else -> profile.departmentId
         }
     }
@@ -175,23 +177,23 @@ fun ScheduleScreen(
         studyGroups.filter { it.departmentId == activeDeptId }
     }
 
-    // Default to the student's own year, program & group when applicable, or ALL for staff
-    var myScheduleOnly by remember(profile.uid) { mutableStateOf(!profile.isStaff) }
-    var selectedYear by remember(profile.uid) {
+    // Default to the student's own year, program & group when applicable, or ALL for staff/faculty
+    var myScheduleOnly by remember(profile.uid, canViewManagementScope) { mutableStateOf(!canViewManagementScope) }
+    var selectedYear by remember(profile.uid, canViewManagementScope) {
         mutableStateOf(
-            if (!profile.isStaff && profile.academicYear != AcademicYear.ALL) profile.academicYear
+            if (!canViewManagementScope && profile.academicYear != AcademicYear.ALL) profile.academicYear
             else AcademicYear.ALL
         )
     }
-    var selectedProgramFilter by remember(profile.uid, activeDeptId) {
+    var selectedProgramFilter by remember(profile.uid, activeDeptId, canViewManagementScope) {
         mutableStateOf(
-            if (!profile.isStaff && profile.majorId.isNotBlank()) profile.majorId
+            if (!canViewManagementScope && profile.majorId.isNotBlank()) profile.majorId
             else PROGRAM_FILTER_ALL
         )
     }
-    var selectedGroupFilter by remember(profile.uid, activeDeptId) {
+    var selectedGroupFilter by remember(profile.uid, activeDeptId, canViewManagementScope) {
         mutableStateOf(
-            if (!profile.isStaff && profile.groupId.isNotBlank()) profile.groupId
+            if (!canViewManagementScope && profile.groupId.isNotBlank()) profile.groupId
             else GROUP_FILTER_ALL
         )
     }
@@ -222,13 +224,13 @@ fun ScheduleScreen(
     ) {
         val q = searchQuery.trim()
         allSchedulesForDept.filter { entry ->
-            val yearMatches = if (myScheduleOnly && !profile.isStaff) {
+            val yearMatches = if (myScheduleOnly && !canViewManagementScope) {
                 entry.academicYear == AcademicYear.ALL || entry.academicYear == profile.academicYear
             } else {
                 selectedYear == AcademicYear.ALL || entry.academicYear == selectedYear || entry.academicYear == AcademicYear.ALL
             }
 
-            val programMatches = if (myScheduleOnly && !profile.isStaff) {
+            val programMatches = if (myScheduleOnly && !canViewManagementScope) {
                 entry.majorId.isBlank() || entry.majorId == profile.majorId
             } else {
                 when (selectedProgramFilter) {
@@ -238,7 +240,7 @@ fun ScheduleScreen(
                 }
             }
 
-            val groupMatches = if (myScheduleOnly && !profile.isStaff) {
+            val groupMatches = if (myScheduleOnly && !canViewManagementScope) {
                 entry.groupId.isBlank() || profile.groupId.isBlank() || entry.groupId == profile.groupId
             } else {
                 selectedGroupFilter == GROUP_FILTER_ALL || entry.groupId.isBlank() || entry.groupId == selectedGroupFilter
@@ -274,11 +276,11 @@ fun ScheduleScreen(
         displayedEntries.groupBy { it.dayOfWeek }
     }
 
-    val schedulePosts = remember(postsState, profile, activeDeptId) {
+    val schedulePosts = remember(postsState, canViewManagementScope, activeDeptId) {
         val list = (postsState as? UiState.Success)?.data.orEmpty()
         list.filter { post ->
             post.category == PostCategory.SCHEDULE &&
-                (profile.isStaff || post.status == PostStatus.PUBLISHED) &&
+                (canViewManagementScope || post.status == PostStatus.PUBLISHED) &&
                 (activeDeptId.isBlank() || post.departmentId == activeDeptId)
         }
     }
@@ -300,7 +302,7 @@ fun ScheduleScreen(
                         sessionCount = filteredByYearAndProgram.size,
                         todayLabel = todayWeekday.arabicLabel,
                         todayCount = countsByDay[todayWeekday] ?: 0,
-                        isStudent = !profile.isStaff,
+                        isStudent = !canViewManagementScope,
                         myScheduleOnly = myScheduleOnly,
                         onToggleMySchedule = { enableMine ->
                             myScheduleOnly = enableMine
@@ -320,8 +322,8 @@ fun ScheduleScreen(
                     )
                 }
 
-                // Staff department switcher if managing multiple departments
-                if (profile.isStaff && departments.size > 1) {
+                // Staff/faculty department switcher if assigned to multiple departments
+                if (canViewManagementScope && departments.size > 1) {
                     val allowedDepts = if (profile.isSystemAdmin) departments
                     else departments.filter { it.id in profile.assignedDepartmentIds }
                     if (allowedDepts.size > 1) {
@@ -634,7 +636,7 @@ fun ScheduleScreen(
                                     post = post,
                                     departments = departments,
                                     majors = majors,
-                                    showStatusChip = profile.isStaff,
+                                    showStatusChip = canViewManagementScope,
                                     onClick = { onOpenSchedulePost(post) }
                                 )
                             }
@@ -760,11 +762,13 @@ fun ScheduleScreen(
                                 containerColor = MaterialTheme.colorScheme.error,
                                 contentColor = MaterialTheme.colorScheme.onError
                             ),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("schedule_archive_entry_button")
                         ) {
                             Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("حذف")
+                            Text("أرشفة")
                         }
                     }
                 }

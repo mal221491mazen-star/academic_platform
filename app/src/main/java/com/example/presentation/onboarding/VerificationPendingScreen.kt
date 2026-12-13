@@ -148,6 +148,41 @@ fun VerificationPendingScreen(
                     textAlign = TextAlign.Center
                 )
 
+                if ((profile.verificationStatus == VerificationStatus.REJECTED ||
+                        profile.verificationStatus == VerificationStatus.SUSPENDED) &&
+                    profile.statusReason.isNotBlank()
+                ) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer
+                        ),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("status_reason_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = if (profile.verificationStatus == VerificationStatus.REJECTED) {
+                                    "سبب الرفض المسجل"
+                                } else {
+                                    "سبب إيقاف الحساب"
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Text(
+                                text = profile.statusReason,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                }
+
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     shape = RoundedCornerShape(20.dp),

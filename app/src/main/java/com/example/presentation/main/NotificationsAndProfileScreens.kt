@@ -1,7 +1,8 @@
 package com.example.presentation.main
 
 import android.Manifest
-import android.content.pm.PackageManager
+import android.content.Context
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -51,6 +53,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,7 +65,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.domain.model.AcademicYear
 import com.example.domain.model.AffiliationChangeRequest
 import com.example.domain.model.AffiliationRequestStatus
@@ -72,6 +77,7 @@ import com.example.domain.model.Major
 import com.example.domain.model.StudyGroup
 import com.example.domain.model.TargetedNotification
 import com.example.domain.model.UserProfile
+import com.example.presentation.common.AcademicNotificationHelper
 import com.example.presentation.common.ArabicDateTimeFormatter
 import com.example.presentation.common.CategoryBadge
 import com.example.presentation.common.EmptyAcademicState
@@ -87,21 +93,26 @@ fun NotificationsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var unreadOnly by remember { mutableStateOf(false) }
 
     var hasNotificationPermission by remember {
-        mutableStateOf(
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.POST_NOTIFICATIONS
-                ) == PackageManager.PERMISSION_GRANTED
-        )
+        mutableStateOf(AcademicNotificationHelper.hasNotificationPermission(context))
     }
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        hasNotificationPermission = granted
+        hasNotificationPermission = granted || AcademicNotificationHelper.hasNotificationPermission(context)
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotificationPermission = AcademicNotificationHelper.hasNotificationPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -321,9 +332,35 @@ fun ProfileScreen(
         reason: String,
         onSubmitted: () -> Unit
     ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onExportCsv: (Context, Uri) -> Unit = { _, _ -> },
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val csvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) onExportCsv(context, uri)
+    }
+    var hasNotificationPermission by remember {
+        mutableStateOf(AcademicNotificationHelper.hasNotificationPermission(context))
+    }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotificationPermission = granted || AcademicNotificationHelper.hasNotificationPermission(context)
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotificationPermission = AcademicNotificationHelper.hasNotificationPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val collegeName = colleges.firstOrNull { it.id == profile.collegeId }?.nameAr ?: profile.collegeId
     val deptName = departments.firstOrNull { it.id == profile.departmentId }?.nameAr ?: profile.departmentId
     val majorName = majors.firstOrNull { it.id == profile.majorId }?.nameAr ?: profile.majorId
@@ -415,8 +452,32 @@ fun ProfileScreen(
                         }.joinToString("، ")
                         ProfileKeyValueRow("الأقسام المسندة", managedNames.ifBlank { "${profile.assignedDepartmentIds.size} أقسام" })
                     }
-                    if (profile.isDean && profile.canManageDepartmentHeads) {
-                        ProfileKeyValueRow("صلاحية إدارة الرؤساء", "ممنوحة ضمن الأقسام المسندة")
+                    if (profile.isFacultyMember && profile.assignedCourseCodes.isNotEmpty()) {
+                        ProfileKeyValueRow("المقررات المسندة", profile.assignedCourseCodes.joinToString("، "))
+                    }
+                    if (profile.isDean) {
+                        val activeFlags = buildList {
+                            if (profile.canManageDepartmentHeads) add("إدارة الرؤساء وأعضاء التدريس")
+                            if (profile.canApproveStudents) add("اعتماد الطلاب")
+                            if (profile.canManageContentAndSchedules) add("المحتوى والجداول")
+                        }
+                        ProfileKeyValueRow(
+                            "تفويضات العميد",
+                            if (activeFlags.isEmpty()) "إشراف وقراءة فقط" else activeFlags.joinToString(" • ")
+                        )
+                        if (profile.delegationExpiresAtMillis > 0L) {
+                            ProfileKeyValueRow(
+                                "انتهاء التفويض",
+                                if (profile.hasExpiredDelegation()) {
+                                    "منتهي (${ArabicDateTimeFormatter.formatDateTime(profile.delegationExpiresAtMillis)})"
+                                } else {
+                                    ArabicDateTimeFormatter.formatDateTime(profile.delegationExpiresAtMillis)
+                                }
+                            )
+                        }
+                    }
+                    if (profile.statusReason.isNotBlank()) {
+                        ProfileKeyValueRow("سبب الحالة الإدارية", profile.statusReason)
                     }
                     if (profile.isIdentityLockedForStudentEdit()) {
                         Surface(
@@ -450,7 +511,7 @@ fun ProfileScreen(
                 }
             }
 
-            if (!profile.isStaff) {
+            if (!profile.isStaff && !profile.isFacultyMember) {
                 OutlinedButton(
                     onClick = { showChangeRequestDialog = true },
                     enabled = !isBusy,
@@ -541,27 +602,75 @@ fun ProfileScreen(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 18.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("استلام تنبيهات القسم", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            text = "تشغيل أو إيقاف التنبيهات الفورية للمنشورات المستهدفة",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("استلام تنبيهات القسم", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "تشغيل أو إيقاف التنبيهات الفورية للمنشورات المستهدفة",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = profile.notificationsEnabled,
+                            onCheckedChange = { enabled ->
+                                onToggleNotifications(enabled)
+                                if (enabled && !hasNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            },
+                            modifier = Modifier.testTag("notifications_switch")
                         )
                     }
-                    Switch(
-                        checked = profile.notificationsEnabled,
-                        onCheckedChange = onToggleNotifications,
-                        modifier = Modifier.testTag("notifications_switch")
-                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && profile.notificationsEnabled && !hasNotificationPermission) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "إذن إشعارات الجهاز غير مفعّل حاليًا",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                },
+                                modifier = Modifier.testTag("profile_grant_notifications_button")
+                            ) {
+                                Text("السماح")
+                            }
+                        }
+                    }
                 }
+            }
+
+            OutlinedButton(
+                onClick = { csvLauncher.launch("academic_summary_${profile.role.name.lowercase()}.csv") },
+                enabled = !isBusy,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("profile_export_csv_button")
+            ) {
+                Icon(Icons.Rounded.Download, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("تصدير ملخص أكاديمي CSV")
             }
 
             OutlinedButton(

@@ -83,6 +83,7 @@ class FirestoreTaskRepository(
         }
         val tasksFlow = db.collection("tasks")
             .whereEqualTo("departmentId", departmentId)
+            .whereEqualTo("active", true)
             .snapshots()
             .map { snapshot ->
                 snapshot.toObjects(
@@ -118,6 +119,7 @@ class FirestoreTaskRepository(
             return@flow
         }
         val tasksFlow = db.collection("tasks")
+            .whereEqualTo("active", true)
             .snapshots()
             .map { snapshot ->
                 snapshot.toObjects(
@@ -231,12 +233,17 @@ class FirestoreTaskRepository(
         return try {
             requireUserId()
             require(taskId.isNotBlank())
-            db.collection("tasks").document(taskId).delete().await()
+            db.collection("tasks").document(taskId).update(
+                mapOf(
+                    "active" to false,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }

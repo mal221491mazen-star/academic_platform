@@ -1,7 +1,7 @@
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
 const { initializeApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
-const { getFirestore, FieldValue } = require("firebase-admin/firestore");
+const { getFirestore, FieldValue, Timestamp } = require("firebase-admin/firestore");
 
 const app = initializeApp();
 const auth = getAuth(app);
@@ -94,11 +94,19 @@ async function getStaffRecord(uid) {
   return snap.exists ? snap.data() : null;
 }
 
+function isDelegationUnexpired(staff) {
+  if (!staff || !staff.delegationExpiresAt) return true;
+  const millis = typeof staff.delegationExpiresAt.toMillis === "function"
+    ? staff.delegationExpiresAt.toMillis()
+    : Number(staff.delegationExpiresAt || 0);
+  return millis === 0 || Date.now() < millis;
+}
+
 /**
  * Trusted server-side role assignment:
- * Allows a verified SYSTEM_ADMIN to assign STUDENT, DEPARTMENT_HEAD, DEAN, or SYSTEM_ADMIN.
- * Also allows an authorized DEAN (canManageDepartmentHeads === true) to assign/approve
- * DEPARTMENT_HEAD strictly inside their own assignedDepartmentIds.
+ * - SYSTEM_ADMIN may assign STUDENT, FACULTY_MEMBER, DEPARTMENT_HEAD, DEAN (with time-bounded delegations), or SYSTEM_ADMIN.
+ * - Authorized DEAN (active canManageDepartmentHeads) may assign/revoke DEPARTMENT_HEAD or FACULTY_MEMBER inside own assignedDepartmentIds.
+ * - DEPARTMENT_HEAD may assign/revoke FACULTY_MEMBER strictly inside own assignedDepartmentIds.
  */
 exports.assignAcademicRole = onCall({ region: "us-central1" }, async (request) => {
   if (!request.auth) {
@@ -112,12 +120,18 @@ exports.assignAcademicRole = onCall({ region: "us-central1" }, async (request) =
     callerStaff &&
     callerStaff.active === true &&
     callerStaff.role === "DEAN" &&
-    callerStaff.canManageDepartmentHeads === true;
+    callerStaff.canManageDepartmentHeads === true &&
+    isDelegationUnexpired(callerStaff);
+  const callerIsDeptHead =
+    !callerIsAdmin &&
+    callerStaff &&
+    callerStaff.active === true &&
+    callerStaff.role === "DEPARTMENT_HEAD";
 
-  if (!callerIsAdmin && !callerIsAuthorizedDean) {
+  if (!callerIsAdmin && !callerIsAuthorizedDean && !callerIsDeptHead) {
     throw new HttpsError(
       "permission-denied",
-      "Only verified system administrators or authorized deans may assign roles."
+      "Only verified system administrators, authorized deans, or department heads (for faculty) may assign roles."
     );
   }
 
@@ -125,14 +139,18 @@ exports.assignAcademicRole = onCall({ region: "us-central1" }, async (request) =
     targetUid,
     role,
     assignedDepartmentIds = [],
+    assignedCourseCodes = [],
     verificationStatus = "APPROVED",
     canManageDepartmentHeads = false,
+    canApproveStudents = false,
+    canManageContentAndSchedules = false,
+    delegationExpiresAtMillis = 0,
   } = request.data || {};
 
   if (typeof targetUid !== "string" || !VALID_ID_RE.test(targetUid)) {
     throw new HttpsError("invalid-argument", "Invalid targetUid.");
   }
-  if (!["STUDENT", "DEPARTMENT_HEAD", "DEAN", "SYSTEM_ADMIN"].includes(role)) {
+  if (!["STUDENT", "FACULTY_MEMBER", "DEPARTMENT_HEAD", "DEAN", "SYSTEM_ADMIN"].includes(role)) {
     throw new HttpsError("invalid-argument", "Unsupported role.");
   }
   if (!["PENDING", "APPROVED", "REJECTED", "SUSPENDED"].includes(verificationStatus)) {
@@ -142,45 +160,91 @@ exports.assignAcademicRole = onCall({ region: "us-central1" }, async (request) =
   const cleanDepts = Array.isArray(assignedDepartmentIds)
     ? [...new Set(assignedDepartmentIds.filter((d) => typeof d === "string" && VALID_ID_RE.test(d)))]
     : [];
-  if ((role === "DEPARTMENT_HEAD" || role === "DEAN") && cleanDepts.length === 0) {
+  const cleanCourses = Array.isArray(assignedCourseCodes)
+    ? [...new Set(assignedCourseCodes.map((c) => String(c || "").trim().toUpperCase()).filter(Boolean))]
+    : [];
+
+  if ((role === "DEPARTMENT_HEAD" || role === "DEAN" || role === "FACULTY_MEMBER") && cleanDepts.length === 0) {
     throw new HttpsError("invalid-argument", `${role} requires at least one valid departmentId.`);
   }
+  if (role === "FACULTY_MEMBER" && cleanCourses.length === 0) {
+    throw new HttpsError("invalid-argument", "FACULTY_MEMBER requires at least one courseCode.");
+  }
 
-  if (callerIsAuthorizedDean) {
+  const expiryMs = Number(delegationExpiresAtMillis || 0);
+  if (expiryMs > 0 && expiryMs <= Date.now()) {
+    throw new HttpsError("invalid-argument", "delegationExpiresAtMillis must be in the future.");
+  }
+
+  if (callerIsAuthorizedDean || callerIsDeptHead) {
     if (targetUid === callerUid) {
-      throw new HttpsError("permission-denied", "Deans cannot modify their own role.");
+      throw new HttpsError("permission-denied", "Staff members cannot modify their own role.");
     }
-    if (role !== "DEPARTMENT_HEAD") {
-      throw new HttpsError("permission-denied", "Deans may only assign DEPARTMENT_HEAD roles.");
+    const targetAdmin = await isTrustedSystemAdmin(targetUid, null);
+    if (targetAdmin) {
+      throw new HttpsError("permission-denied", "Cannot modify a system administrator.");
+    }
+    const targetStaff = await getStaffRecord(targetUid);
+    if (callerIsDeptHead) {
+      if (!["FACULTY_MEMBER", "STUDENT"].includes(role)) {
+        throw new HttpsError("permission-denied", "Department heads may only assign or revoke FACULTY_MEMBER roles.");
+      }
+      if (targetStaff && targetStaff.role !== "FACULTY_MEMBER") {
+        throw new HttpsError("permission-denied", "Department heads cannot modify other department heads or deans.");
+      }
+    } else if (callerIsAuthorizedDean) {
+      if (!["DEPARTMENT_HEAD", "FACULTY_MEMBER", "STUDENT"].includes(role)) {
+        throw new HttpsError("permission-denied", "Deans may only assign DEPARTMENT_HEAD, FACULTY_MEMBER, or revoke to STUDENT.");
+      }
+      if (targetStaff && targetStaff.role === "DEAN") {
+        throw new HttpsError("permission-denied", "Deans cannot modify other deans.");
+      }
     }
     const allowedSet = new Set(callerStaff.assignedDepartmentIds || []);
-    if (!cleanDepts.every((d) => allowedSet.has(d))) {
-      throw new HttpsError(
-        "permission-denied",
-        "Dean cannot assign departments outside their authorized scope."
-      );
+    const scopeCheck = role === "STUDENT"
+      ? (targetStaff ? targetStaff.assignedDepartmentIds || [] : [])
+      : cleanDepts;
+    if (scopeCheck.length === 0 || !scopeCheck.every((d) => allowedSet.has(d))) {
+      throw new HttpsError("permission-denied", "Cannot manage roles outside your authorized departments.");
     }
   }
 
   const targetUser = await auth.getUser(targetUid);
   const nextClaims = { ...(targetUser.customClaims || {}) };
-  const allowDeanManageHeads = role === "DEAN" && canManageDepartmentHeads === true;
+  const allowDeanManageHeads = callerIsAdmin && role === "DEAN" && canManageDepartmentHeads === true;
+  const allowDeanApproveStudents = callerIsAdmin && role === "DEAN" && canApproveStudents === true;
+  const allowDeanManageContent = callerIsAdmin && role === "DEAN" && canManageContentAndSchedules === true;
+  const hasAnyDeanFlag = allowDeanManageHeads || allowDeanApproveStudents || allowDeanManageContent;
+  const effectiveExpiryMs = role === "DEAN" && hasAnyDeanFlag && expiryMs > 0 ? expiryMs : 0;
+  const effectiveExpiryTs = effectiveExpiryMs > 0 ? Timestamp.fromMillis(effectiveExpiryMs) : null;
 
   if (role === "SYSTEM_ADMIN") {
     nextClaims.admin = true;
     nextClaims.role = "SYSTEM_ADMIN";
     delete nextClaims.assignedDepartmentIds;
+    delete nextClaims.assignedCourseCodes;
     delete nextClaims.canManageDepartmentHeads;
-  } else if (role === "DEPARTMENT_HEAD" || role === "DEAN") {
+    delete nextClaims.canApproveStudents;
+    delete nextClaims.canManageContentAndSchedules;
+    delete nextClaims.delegationExpiresAtMillis;
+  } else if (role === "DEPARTMENT_HEAD" || role === "DEAN" || role === "FACULTY_MEMBER") {
     nextClaims.admin = false;
     nextClaims.role = role;
     nextClaims.assignedDepartmentIds = cleanDepts;
+    nextClaims.assignedCourseCodes = role === "FACULTY_MEMBER" ? cleanCourses : [];
     nextClaims.canManageDepartmentHeads = allowDeanManageHeads;
+    nextClaims.canApproveStudents = allowDeanApproveStudents;
+    nextClaims.canManageContentAndSchedules = allowDeanManageContent;
+    nextClaims.delegationExpiresAtMillis = effectiveExpiryMs;
   } else {
     delete nextClaims.admin;
     nextClaims.role = "STUDENT";
     delete nextClaims.assignedDepartmentIds;
+    delete nextClaims.assignedCourseCodes;
     delete nextClaims.canManageDepartmentHeads;
+    delete nextClaims.canApproveStudents;
+    delete nextClaims.canManageContentAndSchedules;
+    delete nextClaims.delegationExpiresAtMillis;
   }
   await auth.setCustomUserClaims(targetUid, nextClaims);
 
@@ -196,13 +260,17 @@ exports.assignAcademicRole = onCall({ region: "us-central1" }, async (request) =
       grantedAt: FieldValue.serverTimestamp(),
     });
     batch.delete(staffRef);
-  } else if (role === "DEPARTMENT_HEAD" || role === "DEAN") {
+  } else if (role === "DEPARTMENT_HEAD" || role === "DEAN" || role === "FACULTY_MEMBER") {
     batch.delete(adminRef);
     batch.set(staffRef, {
       uid: targetUid,
       role,
       assignedDepartmentIds: cleanDepts,
+      assignedCourseCodes: role === "FACULTY_MEMBER" ? cleanCourses : [],
       canManageDepartmentHeads: allowDeanManageHeads,
+      canApproveStudents: allowDeanApproveStudents,
+      canManageContentAndSchedules: allowDeanManageContent,
+      delegationExpiresAt: effectiveExpiryTs,
       active: true,
       assignedByUid: callerUid,
       updatedAt: FieldValue.serverTimestamp(),
@@ -218,20 +286,26 @@ exports.assignAcademicRole = onCall({ region: "us-central1" }, async (request) =
       role,
       verificationStatus,
       assignedDepartmentIds: role === "STUDENT" ? [] : cleanDepts,
+      assignedCourseCodes: role === "FACULTY_MEMBER" ? cleanCourses : [],
       canManageDepartmentHeads: allowDeanManageHeads,
+      canApproveStudents: allowDeanApproveStudents,
+      canManageContentAndSchedules: allowDeanManageContent,
+      delegationExpiresAt: effectiveExpiryTs,
       updatedAt: FieldValue.serverTimestamp(),
     },
     { merge: true }
   );
 
   batch.set(db.collection("audit_logs").doc(), {
-    action: `ROLE_ASSIGNED_${role}`,
+    action: role === "STUDENT" ? "ROLE_REVOKED_TO_STUDENT" : `ROLE_ASSIGNED_${role}`,
     actorUid: callerUid,
     actorName: request.auth.token.name || request.auth.token.email || callerUid,
     departmentId: cleanDepts[0] || "SYSTEM",
     targetType: "USER",
     targetId: targetUid,
-    summary: `Server role assignment of ${role} for ${targetUid}`,
+    summary: role === "STUDENT"
+      ? `Server role revocation to STUDENT for ${targetUid}`
+      : `Server role assignment of ${role} for ${targetUid}`,
     outcome: "SUCCESS",
     scope: cleanDepts.join(","),
     createdAt: FieldValue.serverTimestamp(),
@@ -242,7 +316,11 @@ exports.assignAcademicRole = onCall({ region: "us-central1" }, async (request) =
     targetUid,
     role,
     assignedDepartmentIds: cleanDepts,
+    assignedCourseCodes: role === "FACULTY_MEMBER" ? cleanCourses : [],
     canManageDepartmentHeads: allowDeanManageHeads,
+    canApproveStudents: allowDeanApproveStudents,
+    canManageContentAndSchedules: allowDeanManageContent,
+    delegationExpiresAtMillis: effectiveExpiryMs,
   };
 });
 

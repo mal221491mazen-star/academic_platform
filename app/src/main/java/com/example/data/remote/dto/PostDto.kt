@@ -2,7 +2,9 @@ package com.example.data.remote.dto
 
 import androidx.annotation.Keep
 import com.example.domain.model.AcademicPost
+import com.example.domain.model.AcademicPostScope
 import com.example.domain.model.AcademicYear
+import com.example.domain.model.AnnouncementType
 import com.example.domain.model.PostAttachment
 import com.example.domain.model.PostCategory
 import com.example.domain.model.PostStatus
@@ -49,11 +51,16 @@ data class PostDto(
     val groupId: String = "",
     val academicYear: String = AcademicYear.ALL.name,
     val audienceKey: String = "",
+    val scope: String = AcademicPostScope.DEPARTMENT.name,
+    val courseCode: String = "",
+    val sharedCourse: Boolean = false,
     val dueAtMillis: Long? = null,
     val courseName: String? = null,
     val taskInstructions: String? = null,
     val attachments: List<AttachmentDto> = emptyList(),
     val notifyAudience: Boolean = true,
+    val pinned: Boolean = false,
+    val announcementType: String = AnnouncementType.GENERAL_NEWS.name,
     val createdByUid: String = "",
     val createdByName: String = "",
     val updatedByUid: String = "",
@@ -73,11 +80,16 @@ data class PostDto(
         groupId = groupId,
         academicYear = AcademicYear.fromRaw(academicYear),
         audienceKey = audienceKey,
+        scope = AcademicPostScope.fromRaw(scope),
+        courseCode = courseCode,
+        isSharedCourse = sharedCourse,
         dueAtMillis = dueAtMillis,
         courseName = courseName,
         taskInstructions = taskInstructions,
         attachments = attachments.map { it.toDomain() },
         notifyAudience = notifyAudience,
+        pinned = pinned,
+        announcementType = AnnouncementType.fromRaw(announcementType),
         createdByUid = createdByUid,
         createdByName = createdByName,
         updatedByUid = updatedByUid,
@@ -99,6 +111,9 @@ data class PostDto(
             "groupId" to post.groupId,
             "academicYear" to post.academicYear.name,
             "audienceKey" to post.audienceKey,
+            "scope" to post.scope.name,
+            "courseCode" to post.courseCode,
+            "sharedCourse" to post.isSharedCourse,
             "dueAtMillis" to post.dueAtMillis,
             "courseName" to post.courseName,
             "taskInstructions" to post.taskInstructions,
@@ -111,6 +126,8 @@ data class PostDto(
                 )
             },
             "notifyAudience" to post.notifyAudience,
+            "pinned" to post.pinned,
+            "announcementType" to post.announcementType.name,
             "createdByUid" to post.createdByUid,
             "createdByName" to post.createdByName,
             "updatedByUid" to post.updatedByUid,
@@ -129,6 +146,8 @@ data class PostDto(
             "groupId" to post.groupId,
             "academicYear" to post.academicYear.name,
             "audienceKey" to post.audienceKey,
+            "courseCode" to post.courseCode,
+            "sharedCourse" to post.isSharedCourse,
             "dueAtMillis" to post.dueAtMillis,
             "courseName" to post.courseName,
             "taskInstructions" to post.taskInstructions,
@@ -141,6 +160,8 @@ data class PostDto(
                 )
             },
             "notifyAudience" to post.notifyAudience,
+            "pinned" to post.pinned,
+            "announcementType" to post.announcementType.name,
             "updatedByUid" to post.updatedByUid,
             "publishedAt" to if (post.status == PostStatus.PUBLISHED && post.publishedAtMillis == null) FieldValue.serverTimestamp() else null,
             "updatedAt" to FieldValue.serverTimestamp()

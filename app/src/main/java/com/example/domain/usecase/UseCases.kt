@@ -1,9 +1,11 @@
 package com.example.domain.usecase
 
 import com.example.domain.model.AcademicPost
+import com.example.domain.model.AcademicPostScope
 import com.example.domain.model.AcademicTask
 import com.example.domain.model.AcademicTaskType
 import com.example.domain.model.AcademicYear
+import com.example.domain.model.AnnouncementType
 import com.example.domain.model.CourseScheduleEntry
 import com.example.domain.model.PostAttachment
 import com.example.domain.model.PostCategory
@@ -92,14 +94,43 @@ class SaveAcademicPostUseCase(
         taskInstructions: String?,
         attachments: List<PostAttachment>,
         notifyAudience: Boolean,
+        pinned: Boolean = false,
+        announcementType: AnnouncementType = AnnouncementType.GENERAL_NEWS,
+        scope: AcademicPostScope = AcademicPostScope.DEPARTMENT,
+        courseCode: String = "",
+        isSharedCourse: Boolean = false,
         existingCreatedByUid: String? = null,
         existingCreatedByName: String? = null,
         existingCreatedAtMillis: Long = 0L,
-        existingPublishedAtMillis: Long? = null
+        existingPublishedAtMillis: Long? = null,
+        recordAudit: Boolean = true
     ): Result<String> {
-        if (!actor.canManageDepartment(departmentId)) {
-            return Result.failure(IllegalAccessException("ليست لديك صلاحية النشر في هذا القسم."))
+        val cleanCourseCode = courseCode.trim().uppercase()
+        if (scope == AcademicPostScope.UNIVERSITY) {
+            if (!actor.isSystemAdmin) {
+                return Result.failure(IllegalAccessException("النشر على مستوى الجامعة متاح لمشرف النظام فقط."))
+            }
+            if (category != PostCategory.ANNOUNCEMENT && category != PostCategory.DOCUMENT && category != PostCategory.REGULATION) {
+                return Result.failure(IllegalArgumentException("إعلانات وتعاميم الجامعة تدعم الإعلانات والمستندات واللوائح فقط."))
+            }
+        } else {
+            val isDepartmentStaff = actor.canManageDepartmentContentIn(departmentId)
+            val isAuthorizedFaculty = actor.isFacultyMember &&
+                category in FACULTY_ALLOWED_POST_CATEGORIES &&
+                actor.canManageCourse(departmentId, cleanCourseCode)
+            if (!isDepartmentStaff && !isAuthorizedFaculty) {
+                return Result.failure(
+                    IllegalAccessException(
+                        if (actor.isFacultyMember) {
+                            "يمكن لعضو هيئة التدريس النشر فقط للمقررات المسندة إليه (${actor.assignedCourseCodes.joinToString("، ")})."
+                        } else {
+                            "ليست لديك صلاحية النشر في هذا القسم."
+                        }
+                    )
+                )
+            }
         }
+
         val trimmedTitle = title.trim()
         val trimmedContent = content.trim()
         if (trimmedTitle.length < 3 || trimmedTitle.length > 180) {
@@ -108,7 +139,7 @@ class SaveAcademicPostUseCase(
         if (trimmedContent.length < 5 || trimmedContent.length > 8000) {
             return Result.failure(IllegalArgumentException("محتوى المنشور يجب أن يكون بين 5 و8000 حرف."))
         }
-        if (collegeId.isBlank() || departmentId.isBlank()) {
+        if (scope == AcademicPostScope.DEPARTMENT && (collegeId.isBlank() || departmentId.isBlank())) {
             return Result.failure(IllegalArgumentException("يرجى تحديد الكلية والقسم المستهدفين."))
         }
         if (category == PostCategory.TASK && dueAtMillis == null) {
@@ -126,26 +157,42 @@ class SaveAcademicPostUseCase(
             }
         }
 
-        val cleanGroupId = groupId.trim()
+        val effectiveCollegeId = if (scope == AcademicPostScope.UNIVERSITY) "" else collegeId
+        val effectiveDepartmentId = if (scope == AcademicPostScope.UNIVERSITY) "" else departmentId
+        val effectiveMajorId = if (scope == AcademicPostScope.UNIVERSITY || isSharedCourse) "" else majorId
+        val effectiveGroupId = if (scope == AcademicPostScope.UNIVERSITY || isSharedCourse) "" else groupId.trim()
+        val effectiveYear = if (scope == AcademicPostScope.UNIVERSITY) AcademicYear.ALL else academicYear
+
         val isNew = existingPostId.isNullOrBlank()
-        val audienceKey = AcademicPost.buildAudienceKey(departmentId, majorId, academicYear, cleanGroupId)
+        val audienceKey = AcademicPost.buildAudienceKey(
+            departmentId = effectiveDepartmentId,
+            majorId = effectiveMajorId,
+            academicYear = effectiveYear,
+            groupId = effectiveGroupId,
+            scope = scope
+        )
         val post = AcademicPost(
             id = existingPostId.orEmpty(),
             title = trimmedTitle,
             content = trimmedContent,
             category = category,
             status = status,
-            collegeId = collegeId,
-            departmentId = departmentId,
-            majorId = majorId,
-            groupId = cleanGroupId,
-            academicYear = academicYear,
+            collegeId = effectiveCollegeId,
+            departmentId = effectiveDepartmentId,
+            majorId = effectiveMajorId,
+            groupId = effectiveGroupId,
+            academicYear = effectiveYear,
             audienceKey = audienceKey,
+            scope = scope,
+            courseCode = cleanCourseCode,
+            isSharedCourse = isSharedCourse && scope == AcademicPostScope.DEPARTMENT,
             dueAtMillis = if (category == PostCategory.TASK) dueAtMillis else null,
             courseName = courseName?.trim()?.takeIf { it.isNotEmpty() },
             taskInstructions = taskInstructions?.trim()?.takeIf { it.isNotEmpty() },
             attachments = attachments,
             notifyAudience = notifyAudience,
+            pinned = if (category == PostCategory.ANNOUNCEMENT) pinned else false,
+            announcementType = if (category == PostCategory.ANNOUNCEMENT) announcementType else AnnouncementType.GENERAL_NEWS,
             createdByUid = existingCreatedByUid ?: actor.uid,
             createdByName = existingCreatedByName ?: actor.displayName,
             updatedByUid = actor.uid,
@@ -157,16 +204,19 @@ class SaveAcademicPostUseCase(
         val saveResult = postRepository.savePost(post, isNew)
         val savedId = saveResult.getOrElse { return Result.failure(it) }
 
-        auditLogRepository.recordLog(
-            action = if (isNew) "POST_CREATED_${status.name}" else "POST_UPDATED_${status.name}",
-            actorUid = actor.uid,
-            actorName = actor.displayName,
-            departmentId = departmentId,
-            targetType = "POST",
-            targetId = savedId,
-            summary = "${if (isNew) "إنشاء" else "تحديث"} ${category.arabicLabel}: $trimmedTitle (${status.arabicLabel})",
-            scope = audienceKey
-        )
+        val auditDept = effectiveDepartmentId.ifBlank { "SYSTEM" }
+        if (recordAudit) {
+            auditLogRepository.recordLog(
+                action = if (isNew) "POST_CREATED_${status.name}" else "POST_UPDATED_${status.name}",
+                actorUid = actor.uid,
+                actorName = actor.displayName,
+                departmentId = auditDept,
+                targetType = "POST",
+                targetId = savedId,
+                summary = "${if (isNew) "إنشاء" else "تحديث"} ${category.arabicLabel}: $trimmedTitle (${status.arabicLabel})",
+                scope = audienceKey
+            )
+        }
 
         if (status == PostStatus.PUBLISHED && notifyAudience) {
             notificationRepository.createTargetedNotification(
@@ -174,14 +224,22 @@ class SaveAcademicPostUseCase(
                 title = "${category.arabicLabel}: $trimmedTitle",
                 body = trimmedContent.take(140),
                 category = category,
-                departmentId = departmentId,
-                groupId = cleanGroupId,
+                departmentId = effectiveDepartmentId,
+                groupId = effectiveGroupId,
                 audienceKey = audienceKey,
                 createdByUid = actor.uid
             )
         }
 
         return Result.success(savedId)
+    }
+
+    companion object {
+        val FACULTY_ALLOWED_POST_CATEGORIES = setOf(
+            PostCategory.ANNOUNCEMENT,
+            PostCategory.DOCUMENT,
+            PostCategory.TASK
+        )
     }
 }
 
@@ -196,8 +254,16 @@ class ChangePostStatusUseCase(
         newStatus: PostStatus,
         sendNotificationOnPublish: Boolean
     ): Result<Unit> {
-        if (!actor.canManageDepartment(post.departmentId)) {
-            return Result.failure(IllegalAccessException("ليست لديك صلاحية تعديل منشور هذا القسم."))
+        val allowed = if (post.scope == AcademicPostScope.UNIVERSITY || post.departmentId.isBlank()) {
+            actor.isSystemAdmin
+        } else {
+            actor.canManageDepartmentContentIn(post.departmentId) ||
+                (actor.isFacultyMember &&
+                    post.category in SaveAcademicPostUseCase.FACULTY_ALLOWED_POST_CATEGORIES &&
+                    actor.canManageCourse(post.departmentId, post.courseCode))
+        }
+        if (!allowed) {
+            return Result.failure(IllegalAccessException("ليست لديك صلاحية تعديل حالة هذا المنشور."))
         }
         val result = postRepository.updatePostStatus(post.id, newStatus, actor.uid)
         result.onSuccess {
@@ -205,7 +271,7 @@ class ChangePostStatusUseCase(
                 action = "POST_STATUS_${newStatus.name}",
                 actorUid = actor.uid,
                 actorName = actor.displayName,
-                departmentId = post.departmentId,
+                departmentId = post.departmentId.ifBlank { "SYSTEM" },
                 targetType = "POST",
                 targetId = post.id,
                 summary = "تغيير حالة «${post.title}» إلى ${newStatus.arabicLabel}",
@@ -228,6 +294,43 @@ class ChangePostStatusUseCase(
     }
 }
 
+class ToggleAnnouncementPinUseCase(
+    private val postRepository: PostRepository,
+    private val auditLogRepository: AuditLogRepository
+) {
+    suspend operator fun invoke(
+        actor: UserProfile,
+        post: AcademicPost,
+        pinned: Boolean
+    ): Result<Unit> {
+        val allowed = if (post.scope == AcademicPostScope.UNIVERSITY || post.departmentId.isBlank()) {
+            actor.isSystemAdmin
+        } else {
+            actor.canManageDepartmentContentIn(post.departmentId) ||
+                (actor.isFacultyMember &&
+                    post.category == PostCategory.ANNOUNCEMENT &&
+                    actor.canManageCourse(post.departmentId, post.courseCode))
+        }
+        if (!allowed) {
+            return Result.failure(IllegalAccessException("ليست لديك صلاحية تثبيت أو إلغاء تثبيت هذا الإعلان."))
+        }
+        val result = postRepository.updatePostPinned(post.id, pinned, actor.uid)
+        result.onSuccess {
+            auditLogRepository.recordLog(
+                action = if (pinned) "POST_PINNED" else "POST_UNPINNED",
+                actorUid = actor.uid,
+                actorName = actor.displayName,
+                departmentId = post.departmentId.ifBlank { "SYSTEM" },
+                targetType = "POST",
+                targetId = post.id,
+                summary = "${if (pinned) "تثبيت" else "إلغاء تثبيت"} الإعلان «${post.title}»",
+                scope = post.audienceKey
+            )
+        }
+        return result
+    }
+}
+
 class ReviewStudentEnrollmentUseCase(
     private val userProfileRepository: UserProfileRepository,
     private val auditLogRepository: AuditLogRepository
@@ -235,16 +338,32 @@ class ReviewStudentEnrollmentUseCase(
     suspend operator fun invoke(
         actor: UserProfile,
         student: UserProfile,
-        newStatus: VerificationStatus
+        newStatus: VerificationStatus,
+        reason: String = ""
     ): Result<Unit> {
-        if (!actor.canManageDepartment(student.departmentId)) {
-            return Result.failure(IllegalAccessException("لا يمكنك إدارة طلاب قسم خارج نطاق صلاحيتك."))
+        if (!actor.canApproveStudentsIn(student.departmentId)) {
+            return Result.failure(IllegalAccessException("لا يمكنك إدارة انتساب طلاب هذا القسم."))
         }
         if (student.role != UserRole.STUDENT && !actor.isSystemAdmin) {
-            return Result.failure(IllegalAccessException("لا يمكن لرئيس القسم تعديل حالة حساب إداري."))
+            return Result.failure(IllegalAccessException("لا يمكن تعديل حالة حساب غير طالب من شاشة مراجعة الطلاب."))
         }
-        val result = userProfileRepository.updateVerificationStatus(student.uid, newStatus)
+        val cleanReason = reason.trim()
+        val effectiveReason = when (newStatus) {
+            VerificationStatus.REJECTED, VerificationStatus.SUSPENDED -> {
+                if (cleanReason.length < 5 || cleanReason.length > 400) {
+                    return Result.failure(
+                        IllegalArgumentException("يرجى توضيح سبب ${newStatus.arabicLabel} (5 أحرف على الأقل و400 حرف كحد أقصى).")
+                    )
+                }
+                cleanReason
+            }
+            VerificationStatus.APPROVED -> ""
+            VerificationStatus.PENDING -> cleanReason.take(400)
+        }
+
+        val result = userProfileRepository.updateVerificationStatus(student.uid, newStatus, effectiveReason)
         result.onSuccess {
+            val reasonPart = if (effectiveReason.isNotBlank()) " — السبب: $effectiveReason" else ""
             auditLogRepository.recordLog(
                 action = "STUDENT_${newStatus.name}",
                 actorUid = actor.uid,
@@ -252,7 +371,7 @@ class ReviewStudentEnrollmentUseCase(
                 departmentId = student.departmentId.ifBlank { "SYSTEM" },
                 targetType = "USER",
                 targetId = student.uid,
-                summary = "تحديث حالة انتساب ${student.displayName} إلى ${newStatus.arabicLabel}"
+                summary = "تحديث حالة انتساب ${student.displayName} إلى ${newStatus.arabicLabel}$reasonPart"
             )
         }
         return result
@@ -269,59 +388,108 @@ class AssignDepartmentRoleUseCase(
         newRole: UserRole,
         newStatus: VerificationStatus,
         assignedDepartmentIds: List<String>,
-        canManageDepartmentHeads: Boolean = false
+        canManageDepartmentHeads: Boolean = false,
+        assignedCourseCodes: List<String> = emptyList(),
+        canApproveStudents: Boolean = false,
+        canManageContentAndSchedules: Boolean = false,
+        delegationExpiresAtMillis: Long = 0L
     ): Result<Unit> {
-        val cleanDepts = assignedDepartmentIds.distinct().filter { it.isNotBlank() }
+        val cleanDepts = assignedDepartmentIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        val cleanCourses = assignedCourseCodes.map { it.trim().uppercase() }.filter { it.isNotBlank() }.distinct()
+
         if (newRole == UserRole.SYSTEM_ADMIN) {
             return Result.failure(IllegalAccessException("منح صلاحية مشرف النظام يتم عبر العملية الخادمية الموثوقة فقط (Admin SDK / Custom Claims)."))
         }
-        if ((newRole == UserRole.DEPARTMENT_HEAD || newRole == UserRole.DEAN) && cleanDepts.isEmpty()) {
+        if ((newRole == UserRole.DEPARTMENT_HEAD || newRole == UserRole.DEAN || newRole == UserRole.FACULTY_MEMBER) && cleanDepts.isEmpty()) {
             return Result.failure(IllegalArgumentException("يرجى تحديد قسم واحد على الأقل لهذه الصلاحية."))
+        }
+        if (newRole == UserRole.FACULTY_MEMBER && cleanCourses.isEmpty()) {
+            return Result.failure(IllegalArgumentException("يرجى تحديد رمز مقرر واحد على الأقل لعضو هيئة التدريس (مثال: CS201)."))
+        }
+        if (delegationExpiresAtMillis > 0L && delegationExpiresAtMillis <= System.currentTimeMillis()) {
+            return Result.failure(IllegalArgumentException("تاريخ انتهاء التفويض يجب أن يكون في المستقبل أو غير محدود."))
         }
 
         if (!actor.isSystemAdmin) {
-            val isAuthorizedDean = actor.isDean && actor.canManageDepartmentHeads
-            if (!isAuthorizedDean) {
-                return Result.failure(IllegalAccessException("تغيير الأدوار الإدارية متاح لمشرف النظام أو العميد المفوض فقط."))
-            }
             if (targetUser.uid == actor.uid) {
                 return Result.failure(IllegalAccessException("لا يمكن تعديل صلاحياتك بنفسك."))
             }
-            if (newRole == UserRole.DEAN || canManageDepartmentHeads) {
-                return Result.failure(IllegalAccessException("لا يملك العميد صلاحية ترقية عميد آخر أو منح تفويض إدارة الرؤساء."))
+            val isAuthorizedDean = actor.isDean && actor.canManageDepartmentHeads && actor.hasActiveDelegation()
+            val isDepartmentHead = actor.isDepartmentHead
+            if (!isAuthorizedDean && !isDepartmentHead) {
+                return Result.failure(IllegalAccessException("تغيير الأدوار متاح لمشرف النظام أو العميد المفوض أو رئيس القسم (لأعضاء التدريس)."))
             }
-            val scopeCheckDepts = if (newRole == UserRole.DEPARTMENT_HEAD) {
-                cleanDepts
-            } else {
+            if (newRole == UserRole.DEAN || canManageDepartmentHeads || canApproveStudents || canManageContentAndSchedules) {
+                return Result.failure(IllegalAccessException("منح صلاحيات العميد وتفويضاته حصر على مشرف النظام."))
+            }
+            if (isDepartmentHead && !isAuthorizedDean) {
+                if (newRole != UserRole.FACULTY_MEMBER && newRole != UserRole.STUDENT) {
+                    return Result.failure(IllegalAccessException("يمكن لرئيس القسم تكليف أو إلغاء تكليف أعضاء هيئة التدريس فقط."))
+                }
+                if (targetUser.role != UserRole.STUDENT && targetUser.role != UserRole.FACULTY_MEMBER) {
+                    return Result.failure(IllegalAccessException("لا يملك رئيس القسم صلاحية تعديل حساب عميد أو رئيس قسم آخر."))
+                }
+            } else if (isAuthorizedDean) {
+                if (targetUser.role == UserRole.DEAN || targetUser.role == UserRole.SYSTEM_ADMIN) {
+                    return Result.failure(IllegalAccessException("لا يملك العميد صلاحية تعديل حساب عميد آخر أو مشرف نظام."))
+                }
+            }
+
+            val scopeCheckDepts = if (newRole == UserRole.STUDENT) {
                 targetUser.assignedDepartmentIds.ifEmpty { listOf(targetUser.departmentId) }.filter { it.isNotBlank() }
+            } else {
+                cleanDepts
             }
             if (scopeCheckDepts.isEmpty() || !scopeCheckDepts.all { it in actor.assignedDepartmentIds }) {
-                return Result.failure(IllegalAccessException("لا يمكنك إسناد أو إدارة رئيس قسم خارج الأقسام المسندة إليك."))
+                return Result.failure(IllegalAccessException("لا يمكنك إسناد أو إدارة صلاحيات خارج الأقسام المسندة إليك."))
             }
         }
 
-        val effectiveDepts = if (newRole == UserRole.STUDENT) emptyList() else cleanDepts
-        val effectiveCanManageHeads = newRole == UserRole.DEAN && canManageDepartmentHeads && actor.isSystemAdmin
+        val isRevocation = newRole == UserRole.STUDENT
+        val effectiveDepts = if (isRevocation) emptyList() else cleanDepts
+        val effectiveCourses = if (newRole == UserRole.FACULTY_MEMBER) cleanCourses else emptyList()
+        val effectiveHeads = newRole == UserRole.DEAN && canManageDepartmentHeads && actor.isSystemAdmin
+        val effectiveApproveStudents = newRole == UserRole.DEAN && canApproveStudents && actor.isSystemAdmin
+        val effectiveManageContent = newRole == UserRole.DEAN && canManageContentAndSchedules && actor.isSystemAdmin
+        val hasAnyDeanFlag = effectiveHeads || effectiveApproveStudents || effectiveManageContent
+        val effectiveExpiry = if (newRole == UserRole.DEAN && hasAnyDeanFlag) delegationExpiresAtMillis else 0L
 
         val result = userProfileRepository.assignRoleAndDepartments(
             targetUid = targetUser.uid,
             role = newRole,
             verificationStatus = newStatus,
             assignedDepartmentIds = effectiveDepts,
-            canManageDepartmentHeads = effectiveCanManageHeads
+            canManageDepartmentHeads = effectiveHeads,
+            assignedCourseCodes = effectiveCourses,
+            canApproveStudents = effectiveApproveStudents,
+            canManageContentAndSchedules = effectiveManageContent,
+            delegationExpiresAtMillis = effectiveExpiry
         )
         result.onSuccess {
             val auditDept = effectiveDepts.firstOrNull()
                 ?: targetUser.departmentId.ifBlank { "SYSTEM" }
+            val action = if (isRevocation) "ROLE_REVOKED_TO_STUDENT" else "ROLE_ASSIGNED_${newRole.name}"
+            val details = buildList {
+                if (effectiveCourses.isNotEmpty()) add("المقررات: ${effectiveCourses.joinToString(", ")}")
+                if (effectiveHeads) add("إدارة الرؤساء")
+                if (effectiveApproveStudents) add("اعتماد الطلاب")
+                if (effectiveManageContent) add("إدارة المحتوى والجداول")
+                if (effectiveExpiry > 0L) add("تفويض مؤقت")
+            }.joinToString(" • ")
+            val summary = if (isRevocation) {
+                "إلغاء التكليف وإرجاع ${targetUser.displayName} إلى طالب"
+            } else {
+                "تحديث صلاحية ${targetUser.displayName} إلى ${newRole.arabicLabel}" +
+                    if (details.isNotBlank()) " ($details)" else ""
+            }
             auditLogRepository.recordLog(
-                action = "ROLE_ASSIGNED_${newRole.name}",
+                action = action,
                 actorUid = actor.uid,
                 actorName = actor.displayName,
                 departmentId = auditDept,
                 targetType = "USER",
                 targetId = targetUser.uid,
-                summary = "تحديث صلاحية ${targetUser.displayName} إلى ${newRole.arabicLabel}" +
-                    if (effectiveCanManageHeads) " (مع تفويض اعتماد رؤساء الأقسام)" else "",
+                summary = summary,
                 outcome = "SUCCESS",
                 scope = effectiveDepts.joinToString(",")
             )
@@ -353,7 +521,7 @@ class SaveCourseScheduleUseCase(
         academicTerm: String = "الفصل الحالي",
         notes: String
     ): Result<String> {
-        if (!actor.canManageDepartment(departmentId)) {
+        if (!actor.canManageDepartmentContentIn(departmentId)) {
             return Result.failure(IllegalAccessException("ليست لديك صلاحية تعديل جدول هذا القسم."))
         }
         val cleanCode = courseCode.trim().uppercase()
@@ -417,19 +585,19 @@ class DeleteCourseScheduleUseCase(
     private val auditLogRepository: AuditLogRepository
 ) {
     suspend operator fun invoke(actor: UserProfile, entry: CourseScheduleEntry): Result<Unit> {
-        if (!actor.canManageDepartment(entry.departmentId)) {
-            return Result.failure(IllegalAccessException("ليست لديك صلاحية حذف هذا المقرر من الجدول."))
+        if (!actor.canManageDepartmentContentIn(entry.departmentId)) {
+            return Result.failure(IllegalAccessException("ليست لديك صلاحية أرشفة هذا المقرر من الجدول."))
         }
         val result = scheduleRepository.deleteScheduleEntry(entry.id)
         result.onSuccess {
             auditLogRepository.recordLog(
-                action = "SCHEDULE_DELETED",
+                action = "SCHEDULE_ARCHIVED",
                 actorUid = actor.uid,
                 actorName = actor.displayName,
                 departmentId = entry.departmentId,
                 targetType = "SCHEDULE",
                 targetId = entry.id,
-                summary = "حذف مقرر ${entry.courseCode} (${entry.courseName}) من الجدول"
+                summary = "أرشفة مقرر ${entry.courseCode} (${entry.courseName}) من الجدول"
             )
         }
         return result
@@ -454,12 +622,13 @@ class SaveRegulationUseCase(
         fileName: String,
         fileSizeBytes: Long,
         pdfUrl: String,
-        articleHighlights: String
+        articleHighlights: String,
+        preallocatedId: String? = null
     ): Result<String> {
         if (scope == RegulationScope.UNIVERSITY && !actor.isSystemAdmin) {
             return Result.failure(IllegalAccessException("نشر لوائح الجامعة متاح لمشرف النظام فقط."))
         }
-        if (scope == RegulationScope.DEPARTMENT && !actor.canManageDepartment(departmentId)) {
+        if (scope == RegulationScope.DEPARTMENT && !actor.canManageDepartmentContentIn(departmentId)) {
             return Result.failure(IllegalAccessException("ليست لديك صلاحية إدارة لوائح هذا القسم."))
         }
         val cleanTitle = title.trim()
@@ -476,8 +645,12 @@ class SaveRegulationUseCase(
         if (cleanCode.isBlank()) {
             return Result.failure(IllegalArgumentException("يرجى إدخال رمز الوثيقة (مثال: REG-CS-01)."))
         }
-        if (cleanUrl.isNotBlank() && !cleanUrl.startsWith("https://", ignoreCase = true) && !cleanUrl.startsWith("content://", ignoreCase = true)) {
-            return Result.failure(IllegalArgumentException("رابط PDF يجب أن يبدأ بـ https:// أو يكون ملفًا محددًا من الجهاز."))
+        if (cleanUrl.isNotBlank() &&
+            !cleanUrl.startsWith("https://", ignoreCase = true) &&
+            !cleanUrl.startsWith("gs://", ignoreCase = true) &&
+            !cleanUrl.startsWith("content://", ignoreCase = true)
+        ) {
+            return Result.failure(IllegalArgumentException("رابط PDF يجب أن يبدأ بـ https:// أو gs:// أو يكون ملفًا محددًا من الجهاز."))
         }
         if (cleanUrl.isBlank() && cleanHighlights.length < 10) {
             return Result.failure(IllegalArgumentException("يرجى إرفاق ملف/رابط PDF أو كتابة بنود اللائحة (10 أحرف على الأقل) لإنشاء مستند PDF."))
@@ -487,9 +660,10 @@ class SaveRegulationUseCase(
             .let { if (it.endsWith(".pdf", ignoreCase = true)) it else "$it.pdf" }
 
         val isNew = existingId.isNullOrBlank()
+        val effectiveId = existingId?.takeIf { it.isNotBlank() } ?: preallocatedId?.trim().orEmpty()
         val targetDept = if (scope == RegulationScope.UNIVERSITY) "" else departmentId
         val regulation = RegulationDocument(
-            id = existingId.orEmpty(),
+            id = effectiveId,
             title = cleanTitle,
             description = cleanDescription,
             documentCode = cleanCode,
@@ -530,30 +704,55 @@ class DeleteRegulationUseCase(
         val allowed = if (regulation.scope == RegulationScope.UNIVERSITY) {
             actor.isSystemAdmin
         } else {
-            actor.canManageDepartment(regulation.departmentId)
+            actor.canManageDepartmentContentIn(regulation.departmentId)
         }
         if (!allowed) {
-            return Result.failure(IllegalAccessException("ليست لديك صلاحية حذف هذه اللائحة."))
+            return Result.failure(IllegalAccessException("ليست لديك صلاحية أرشفة هذه اللائحة."))
         }
         val res = regulationRepository.deleteRegulation(regulation.id)
         res.onSuccess {
             auditLogRepository.recordLog(
-                action = "REGULATION_DELETED",
+                action = "REGULATION_ARCHIVED",
                 actorUid = actor.uid,
                 actorName = actor.displayName,
                 departmentId = regulation.departmentId.ifBlank { "SYSTEM" },
                 targetType = "REGULATION",
                 targetId = regulation.id,
-                summary = "حذف اللائحة ${regulation.documentCode} (${regulation.title})"
+                summary = "أرشفة اللائحة ${regulation.documentCode} (${regulation.title})"
             )
         }
         return res
     }
 }
 
+class RecordRegulationOpenedUseCase(
+    private val auditLogRepository: AuditLogRepository
+) {
+    suspend operator fun invoke(
+        actor: UserProfile,
+        regulation: RegulationDocument,
+        actionType: String = "OPEN_PDF"
+    ): Result<Unit> {
+        if (!actor.isApproved) {
+            return Result.failure(IllegalAccessException("حسابك غير معتمد بعد."))
+        }
+        return auditLogRepository.recordLog(
+            action = "REGULATION_OPENED",
+            actorUid = actor.uid,
+            actorName = actor.displayName,
+            departmentId = regulation.departmentId.ifBlank { "SYSTEM" },
+            targetType = "REGULATION",
+            targetId = regulation.id,
+            summary = "عرض/تحميل اللائحة ${regulation.documentCode} (${regulation.title}) [$actionType]",
+            scope = regulation.scope.name
+        )
+    }
+}
+
 class SaveAcademicTaskUseCase(
     private val taskRepository: TaskRepository,
-    private val auditLogRepository: AuditLogRepository
+    private val auditLogRepository: AuditLogRepository,
+    private val notificationRepository: NotificationRepository? = null
 ) {
     suspend operator fun invoke(
         actor: UserProfile,
@@ -572,15 +771,24 @@ class SaveAcademicTaskUseCase(
         dueAtMillis: Long,
         points: Int,
         instructorName: String,
-        submissionMethod: String
+        submissionMethod: String,
+        notifyAudience: Boolean = true
     ): Result<String> {
-        if (!actor.canManageDepartment(departmentId)) {
-            return Result.failure(IllegalAccessException("ليست لديك صلاحية إدارة مهام هذا القسم."))
+        val cleanCourseCode = courseCode.trim().uppercase()
+        if (!actor.canManageCourse(departmentId, cleanCourseCode)) {
+            return Result.failure(
+                IllegalAccessException(
+                    if (actor.isFacultyMember) {
+                        "يمكن لعضو هيئة التدريس إدارة مهام المقررات المسندة إليه فقط (${actor.assignedCourseCodes.joinToString("، ")})."
+                    } else {
+                        "ليست لديك صلاحية إدارة مهام هذا القسم."
+                    }
+                )
+            )
         }
         val cleanTitle = title.trim()
         val cleanDescription = description.trim()
         val cleanCourseName = courseName.trim()
-        val cleanCourseCode = courseCode.trim().uppercase()
         if (cleanTitle.length < 3 || cleanTitle.length > 180) {
             return Result.failure(IllegalArgumentException("عنوان المهمة يجب أن يكون بين 3 و180 حرفًا."))
         }
@@ -632,6 +840,24 @@ class SaveAcademicTaskUseCase(
                 summary = "${if (isNew) "إضافة" else "تحديث"} مهمة $cleanTitle ($cleanCourseName)",
                 scope = audienceKey
             )
+            if (notifyAudience && notificationRepository != null) {
+                val notifTitle = if (isNew) {
+                    "${taskType.arabicLabel}: $cleanTitle"
+                } else {
+                    "تحديث ${taskType.arabicLabel}: $cleanTitle"
+                }
+                val notifBody = "$cleanCourseName • ${cleanDescription.take(240)}"
+                notificationRepository.createTargetedNotification(
+                    postId = savedId,
+                    title = notifTitle.take(180),
+                    body = notifBody.take(400),
+                    category = PostCategory.TASK,
+                    departmentId = departmentId,
+                    groupId = cleanGroupId,
+                    audienceKey = audienceKey,
+                    createdByUid = actor.uid
+                )
+            }
         }
         return res
     }
@@ -642,19 +868,19 @@ class DeleteAcademicTaskUseCase(
     private val auditLogRepository: AuditLogRepository
 ) {
     suspend operator fun invoke(actor: UserProfile, task: AcademicTask): Result<Unit> {
-        if (!actor.canManageDepartment(task.departmentId)) {
-            return Result.failure(IllegalAccessException("ليست لديك صلاحية حذف هذه المهمة."))
+        if (!actor.canManageCourse(task.departmentId, task.courseCode)) {
+            return Result.failure(IllegalAccessException("ليست لديك صلاحية أرشفة هذه المهمة."))
         }
         val res = taskRepository.deleteTask(task.id)
         res.onSuccess {
             auditLogRepository.recordLog(
-                action = "TASK_DELETED",
+                action = "TASK_ARCHIVED",
                 actorUid = actor.uid,
                 actorName = actor.displayName,
                 departmentId = task.departmentId,
                 targetType = "TASK",
                 targetId = task.id,
-                summary = "حذف المهمة ${task.title}"
+                summary = "أرشفة المهمة ${task.title}"
             )
         }
         return res

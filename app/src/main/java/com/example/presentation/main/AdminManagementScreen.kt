@@ -1,5 +1,9 @@
 package com.example.presentation.main
 
+import android.content.Context
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +31,7 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.History
@@ -34,6 +39,7 @@ import androidx.compose.material.icons.rounded.HowToReg
 import androidx.compose.material.icons.rounded.PauseCircle
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -43,10 +49,12 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -56,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -82,7 +91,7 @@ import com.example.presentation.common.VerificationStatusChip
 private enum class AdminUserFilter(val arabicLabel: String) {
     ALL("الكل"),
     PENDING("قيد المراجعة"),
-    STAFF("القيادات الأكاديمية"),
+    STAFF("الكادر الأكاديمي"),
     STUDENTS("الطلاب")
 }
 
@@ -108,15 +117,27 @@ fun AdminManagementScreen(
     onOpenDeanDashboard: () -> Unit,
     onOpenStudentImport: () -> Unit,
     onOpenScheduleImport: () -> Unit,
-    onReviewStudent: (UserProfile, VerificationStatus) -> Unit,
+    onReviewStudent: (UserProfile, VerificationStatus, String) -> Unit,
     onReviewAffiliationRequest: (AffiliationChangeRequest, AffiliationRequestStatus, String) -> Unit,
-    onAssignRole: (UserProfile, UserRole, VerificationStatus, List<String>, Boolean) -> Unit,
+    onAssignRole: (
+        UserProfile,
+        UserRole,
+        VerificationStatus,
+        List<String>,
+        Boolean,
+        List<String>,
+        Boolean,
+        Boolean,
+        Long
+    ) -> Unit,
     onAddDepartment: (String, String, String) -> Unit,
     onAddMajor: (String, String, String) -> Unit,
     onAddStudyGroup: (String, String, String, String, String) -> Unit,
+    onExportCsv: (Context, Uri) -> Unit = { _, _ -> },
     onNavigateToTab: (PortalTab) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var selectedTab by remember { mutableIntStateOf(0) }
     val managedDepartments = remember(departments, profile) {
         if (profile.isSystemAdmin) departments
@@ -129,9 +150,18 @@ fun AdminManagementScreen(
     }
 
     var roleDialogTarget by remember { mutableStateOf<UserProfile?>(null) }
+    var reasonDialogTarget by remember { mutableStateOf<Pair<UserProfile, VerificationStatus>?>(null) }
     var showAddDeptDialog by remember { mutableStateOf(false) }
     var showAddMajorDialog by remember { mutableStateOf(false) }
     var showAddGroupDialog by remember { mutableStateOf(false) }
+
+    val csvExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) {
+            onExportCsv(context, uri)
+        }
+    }
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
@@ -202,7 +232,8 @@ fun AdminManagementScreen(
                     majors = majors,
                     studyGroups = studyGroups,
                     onOpenStudentImport = onOpenStudentImport,
-                    onReviewStudent = onReviewStudent,
+                    onApproveStudent = { user -> onReviewStudent(user, VerificationStatus.APPROVED, "") },
+                    onOpenStatusReasonDialog = { user, status -> reasonDialogTarget = user to status },
                     onReviewAffiliationRequest = onReviewAffiliationRequest,
                     onOpenRoleDialog = { roleDialogTarget = it }
                 )
@@ -216,7 +247,10 @@ fun AdminManagementScreen(
                     studyGroups = studyGroups,
                     onShowAddDept = { showAddDeptDialog = true },
                     onShowAddMajor = { showAddMajorDialog = true },
-                    onShowAddGroup = { showAddGroupDialog = true }
+                    onShowAddGroup = { showAddGroupDialog = true },
+                    onExportCsvClick = {
+                        csvExportLauncher.launch("academic_governance_${profile.role.name.lowercase()}.csv")
+                    }
                 )
             }
         }
@@ -228,9 +262,31 @@ fun AdminManagementScreen(
             targetUser = targetUser,
             departments = departments,
             onDismiss = { roleDialogTarget = null },
-            onConfirm = { newRole, newStatus, assignedIds, canManageHeads ->
-                onAssignRole(targetUser, newRole, newStatus, assignedIds, canManageHeads)
+            onConfirm = { newRole, newStatus, assignedIds, canManageHeads, courseCodes, canApproveStudents, canManageContent, expiresAt ->
+                onAssignRole(
+                    targetUser,
+                    newRole,
+                    newStatus,
+                    assignedIds,
+                    canManageHeads,
+                    courseCodes,
+                    canApproveStudents,
+                    canManageContent,
+                    expiresAt
+                )
                 roleDialogTarget = null
+            }
+        )
+    }
+
+    reasonDialogTarget?.let { (student, targetStatus) ->
+        StudentStatusReasonDialog(
+            student = student,
+            targetStatus = targetStatus,
+            onDismiss = { reasonDialogTarget = null },
+            onConfirm = { reason ->
+                onReviewStudent(student, targetStatus, reason)
+                reasonDialogTarget = null
             }
         )
     }
@@ -515,17 +571,14 @@ private fun AdminStudentsTab(
     majors: List<Major>,
     studyGroups: List<StudyGroup>,
     onOpenStudentImport: () -> Unit,
-    onReviewStudent: (UserProfile, VerificationStatus) -> Unit,
+    onApproveStudent: (UserProfile) -> Unit,
+    onOpenStatusReasonDialog: (UserProfile, VerificationStatus) -> Unit,
     onReviewAffiliationRequest: (AffiliationChangeRequest, AffiliationRequestStatus, String) -> Unit,
     onOpenRoleDialog: (UserProfile) -> Unit
 ) {
     var userFilter by remember { mutableStateOf(AdminUserFilter.ALL) }
-    val availableFilters = remember(actor.isSystemAdmin, actor.isDean) {
-        if (actor.isSystemAdmin || actor.isDean) {
-            listOf(AdminUserFilter.ALL, AdminUserFilter.PENDING, AdminUserFilter.STAFF, AdminUserFilter.STUDENTS)
-        } else {
-            listOf(AdminUserFilter.ALL, AdminUserFilter.PENDING, AdminUserFilter.STUDENTS)
-        }
+    val availableFilters = remember(actor) {
+        listOf(AdminUserFilter.ALL, AdminUserFilter.PENDING, AdminUserFilter.STAFF, AdminUserFilter.STUDENTS)
     }
     val roster = (rosterState as? UiState.Success)?.data.orEmpty()
     val changeRequests = (requestsState as? UiState.Success)?.data.orEmpty()
@@ -543,7 +596,11 @@ private fun AdminStudentsTab(
                         when (userFilter) {
                             AdminUserFilter.ALL -> true
                             AdminUserFilter.PENDING -> user.verificationStatus == VerificationStatus.PENDING
-                            AdminUserFilter.STAFF -> user.role == UserRole.DEPARTMENT_HEAD || user.role == UserRole.DEAN
+                            AdminUserFilter.STAFF -> user.role in listOf(
+                                UserRole.FACULTY_MEMBER,
+                                UserRole.DEPARTMENT_HEAD,
+                                UserRole.DEAN
+                            )
                             AdminUserFilter.STUDENTS -> user.role == UserRole.STUDENT
                         }
                     }
@@ -560,7 +617,7 @@ private fun AdminStudentsTab(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                if (actor.canManageDepartment(activeDeptId)) {
+                if (actor.canManageDepartmentContentIn(activeDeptId)) {
                     item {
                         Card(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -606,7 +663,7 @@ private fun AdminStudentsTab(
                         val reqDeptName = departments.firstOrNull { it.id == req.requestedDepartmentId }?.nameAr ?: req.requestedDepartmentId
                         val reqMajorName = majors.firstOrNull { it.id == req.requestedMajorId }?.nameAr ?: req.requestedMajorId
                         val reqGroupName = studyGroups.firstOrNull { it.id == req.requestedGroupId }?.nameAr ?: req.requestedGroupId.ifBlank { "بدون مجموعة" }
-                        val canApproveReq = (actor.canManageDepartment(req.currentDepartmentId) || actor.canManageDepartment(req.requestedDepartmentId)) &&
+                        val canApproveReq = (actor.canApproveStudentsIn(req.currentDepartmentId) || actor.canApproveStudentsIn(req.requestedDepartmentId)) &&
                             (req.requestedDepartmentId == req.currentDepartmentId || actor.isSystemAdmin)
                         Card(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)),
@@ -669,9 +726,14 @@ private fun AdminStudentsTab(
                         val groupName = studyGroups.firstOrNull { it.id == user.groupId }?.nameAr
                             ?: user.groupId.ifBlank { "—" }
                         val canAssignRole = (actor.isSystemAdmin && user.uid != actor.uid && user.role != UserRole.SYSTEM_ADMIN) ||
-                            (actor.isDean && actor.canManageDepartmentHeads && user.uid != actor.uid &&
-                                user.role in listOf(UserRole.STUDENT, UserRole.DEPARTMENT_HEAD) &&
-                                actor.canManageDepartmentHeadsIn(user.departmentId.ifBlank { activeDeptId }))
+                            (actor.isDean && user.uid != actor.uid &&
+                                user.role in listOf(UserRole.STUDENT, UserRole.FACULTY_MEMBER, UserRole.DEPARTMENT_HEAD) &&
+                                actor.canManageDepartmentHeadsIn(user.departmentId.ifBlank { activeDeptId })) ||
+                            (actor.isDepartmentHead && user.uid != actor.uid &&
+                                user.role in listOf(UserRole.STUDENT, UserRole.FACULTY_MEMBER) &&
+                                user.departmentId in actor.assignedDepartmentIds)
+                        val canApproveStudent = user.role == UserRole.STUDENT &&
+                            actor.canApproveStudentsIn(user.departmentId.ifBlank { activeDeptId })
 
                         Card(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -704,11 +766,49 @@ private fun AdminStudentsTab(
                                     color = MaterialTheme.colorScheme.primary
                                 )
 
+                                if (user.role == UserRole.FACULTY_MEMBER && user.assignedCourseCodes.isNotEmpty()) {
+                                    Text(
+                                        text = "المقررات المسندة: ${user.assignedCourseCodes.joinToString("، ")}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+
+                                if (user.role == UserRole.DEAN) {
+                                    val flags = buildList {
+                                        if (user.canManageDepartmentHeads) add("إدارة الرؤساء")
+                                        if (user.canApproveStudents) add("اعتماد الطلاب")
+                                        if (user.canManageContentAndSchedules) add("المحتوى والجداول")
+                                    }
+                                    val statusLabel = when {
+                                        flags.isEmpty() -> "عميد للمتابعة والقراءة فقط"
+                                        user.hasExpiredDelegation() -> "تفويض منتهي: ${flags.joinToString(" • ")}"
+                                        user.delegationExpiresAtMillis > 0L -> "تفويض ساري حتى ${ArabicDateTimeFormatter.formatDateTime(user.delegationExpiresAtMillis)}: ${flags.joinToString(" • ")}"
+                                        else -> "تفويض دائم: ${flags.joinToString(" • ")}"
+                                    }
+                                    Text(
+                                        text = statusLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (user.hasExpiredDelegation()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+
+                                if ((user.verificationStatus == VerificationStatus.REJECTED ||
+                                        user.verificationStatus == VerificationStatus.SUSPENDED) &&
+                                    user.statusReason.isNotBlank()
+                                ) {
+                                    Text(
+                                        text = "السبب: ${user.statusReason}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (user.role == UserRole.STUDENT && actor.canManageDepartment(user.departmentId)) {
+                                    if (canApproveStudent) {
                                         if (user.verificationStatus != VerificationStatus.APPROVED) {
                                             Button(
-                                                onClick = { onReviewStudent(user, VerificationStatus.APPROVED) },
+                                                onClick = { onApproveStudent(user) },
                                                 modifier = Modifier.weight(1f).testTag("approve_student_${user.uid}")
                                             ) {
                                                 Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -718,8 +818,8 @@ private fun AdminStudentsTab(
                                         }
                                         if (user.verificationStatus != VerificationStatus.REJECTED) {
                                             OutlinedButton(
-                                                onClick = { onReviewStudent(user, VerificationStatus.REJECTED) },
-                                                modifier = Modifier.weight(1f)
+                                                onClick = { onOpenStatusReasonDialog(user, VerificationStatus.REJECTED) },
+                                                modifier = Modifier.weight(1f).testTag("reject_student_${user.uid}")
                                             ) {
                                                 Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(modifier = Modifier.width(4.dp))
@@ -728,8 +828,8 @@ private fun AdminStudentsTab(
                                         }
                                         if (user.verificationStatus == VerificationStatus.APPROVED) {
                                             OutlinedButton(
-                                                onClick = { onReviewStudent(user, VerificationStatus.SUSPENDED) },
-                                                modifier = Modifier.weight(1f)
+                                                onClick = { onOpenStatusReasonDialog(user, VerificationStatus.SUSPENDED) },
+                                                modifier = Modifier.weight(1f).testTag("suspend_student_${user.uid}")
                                             ) {
                                                 Icon(Icons.Rounded.PauseCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                                                 Spacer(modifier = Modifier.width(4.dp))
@@ -768,15 +868,31 @@ private fun AdminGovernanceTab(
     studyGroups: List<StudyGroup>,
     onShowAddDept: () -> Unit,
     onShowAddMajor: () -> Unit,
-    onShowAddGroup: () -> Unit
+    onShowAddGroup: () -> Unit,
+    onExportCsvClick: () -> Unit
 ) {
-    val canManageDeptStructure = profile.isSystemAdmin || profile.canManageDepartment(activeDeptId)
+    val canManageDeptStructure = profile.isSystemAdmin || profile.canManageDepartmentContentIn(activeDeptId)
     val batches = (importBatchesState as? UiState.Success)?.data.orEmpty()
 
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            OutlinedButton(
+                onClick = onExportCsvClick,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("admin_export_csv_button")
+            ) {
+                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("تصدير تقرير إحصائي خالٍ من البيانات الشخصية (CSV)")
+            }
+        }
+
         if (canManageDeptStructure) {
             item {
                 Card(
@@ -885,4 +1001,57 @@ private fun AdminGovernanceTab(
             }
         }
     }
+}
+
+@Composable
+private fun StudentStatusReasonDialog(
+    student: UserProfile,
+    targetStatus: VerificationStatus,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var reason by remember { mutableStateOf("") }
+    val trimmed = reason.trim()
+    val isValid = trimmed.length in 5..400
+    val actionTitle = if (targetStatus == VerificationStatus.REJECTED) {
+        "سبب رفض الانتساب: ${student.displayName}"
+    } else {
+        "سبب إيقاف الحساب: ${student.displayName}"
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(actionTitle) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "يرجى إدخال سبب واضح وموجز ليظهر للطالب في شاشة حالة الانتساب (من 5 إلى 400 حرف).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = reason,
+                    onValueChange = { if (it.length <= 400) reason = it },
+                    label = { Text("سبب القرار *") },
+                    minLines = 3,
+                    supportingText = { Text("${trimmed.length} / 400 حرف") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("status_reason_input")
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = isValid,
+                onClick = { onConfirm(trimmed) },
+                modifier = Modifier.testTag("confirm_status_reason_button")
+            ) {
+                Text(if (targetStatus == VerificationStatus.REJECTED) "تأكيد الرفض" else "تأكيد الإيقاف")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("إلغاء") }
+        }
+    )
 }

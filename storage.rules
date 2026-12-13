@@ -99,6 +99,58 @@ service firebase.storage {
              );
     }
 
+    function isDelegatedContentDeanForDept(deptId) {
+      return isSignedIn() &&
+             isValidId(deptId) && (
+               (hasStaffClaimForDept('DEAN', deptId) &&
+                'canManageContentAndSchedules' in request.auth.token &&
+                request.auth.token.canManageContentAndSchedules == true &&
+                (!('delegationExpiresAtMillis' in request.auth.token) ||
+                 request.auth.token.delegationExpiresAtMillis == 0 ||
+                 request.time.toMillis() < request.auth.token.delegationExpiresAtMillis)) ||
+               (hasStaffRoleDoc() &&
+                staffRoleData().active == true &&
+                staffRoleData().role == 'DEAN' &&
+                (deptId in staffRoleData().assignedDepartmentIds) &&
+                'canManageContentAndSchedules' in staffRoleData() &&
+                staffRoleData().canManageContentAndSchedules == true &&
+                (!('delegationExpiresAt' in staffRoleData()) ||
+                 staffRoleData().delegationExpiresAt == null ||
+                 (staffRoleData().delegationExpiresAt is timestamp && request.time < staffRoleData().delegationExpiresAt)))
+             );
+    }
+
+    function isFacultyForDept(deptId) {
+      return isSignedIn() &&
+             isValidId(deptId) && (
+               hasStaffClaimForDept('FACULTY_MEMBER', deptId) ||
+               (hasStaffRoleDoc() &&
+                staffRoleData().active == true &&
+                staffRoleData().role == 'FACULTY_MEMBER' &&
+                (deptId in staffRoleData().assignedDepartmentIds))
+             );
+    }
+
+    function isFacultyForCourse(deptId, courseCode) {
+      return isFacultyForDept(deptId) &&
+             courseCode is string &&
+             courseCode.size() >= 1 && (
+               ('assignedCourseCodes' in request.auth.token &&
+                request.auth.token.assignedCourseCodes is list &&
+                (courseCode in request.auth.token.assignedCourseCodes)) ||
+               (hasStaffRoleDoc() &&
+                staffRoleData().active == true &&
+                staffRoleData().role == 'FACULTY_MEMBER' &&
+                'assignedCourseCodes' in staffRoleData() &&
+                staffRoleData().assignedCourseCodes is list &&
+                (courseCode in staffRoleData().assignedCourseCodes))
+             );
+    }
+
+    function canManageDeptContent(deptId) {
+      return isSystemAdmin() || isDeptHeadForDept(deptId) || isDelegatedContentDeanForDept(deptId);
+    }
+
     function canViewDept(deptId) {
       return isSystemAdmin() || isDeptHeadForDept(deptId) || isDeanForDept(deptId);
     }
@@ -106,10 +158,10 @@ service firebase.storage {
     function isApprovedStaff() {
       return isSystemAdmin() ||
              (isSignedIn() && (
-               ('role' in request.auth.token && request.auth.token.role in ['DEPARTMENT_HEAD', 'DEAN']) ||
+               ('role' in request.auth.token && request.auth.token.role in ['DEPARTMENT_HEAD', 'DEAN', 'FACULTY_MEMBER']) ||
                (hasStaffRoleDoc() &&
                 staffRoleData().active == true &&
-                staffRoleData().role in ['DEPARTMENT_HEAD', 'DEAN'])
+                staffRoleData().role in ['DEPARTMENT_HEAD', 'DEAN', 'FACULTY_MEMBER'])
              ));
     }
 
@@ -140,6 +192,7 @@ service firebase.storage {
       let grp = userGroupId();
       let yr = currentUserData().academicYear;
       return [
+        'UNIVERSITY',
         'dept:' + dept,
         'dept:' + dept + '|year:' + yr,
         'dept:' + dept + '|major:' + major,
@@ -200,13 +253,14 @@ service firebase.storage {
       allow delete: if isSystemAdmin() && isValidId(regulationId);
     }
 
-    // Department-scoped Regulation PDFs: readable ONLY by approved members of that department or assigned staff.
+    // Department-scoped Regulation PDFs: readable ONLY by approved members of that department or assigned staff/faculty.
     match /regulations/departments/{departmentId}/{regulationId}/{fileName} {
       allow get, list: if isSignedIn() &&
                           isValidId(departmentId) &&
                           isValidId(regulationId) &&
                           isValidPdfFileName(fileName) && (
                             canViewDept(departmentId) ||
+                            isFacultyForDept(departmentId) ||
                             (isApprovedMember() &&
                              currentUserData().departmentId == departmentId &&
                              firestoreExists('regulations/' + regulationId) &&
@@ -220,7 +274,7 @@ service firebase.storage {
                                isValidId(regulationId) &&
                                isValidPdfFileName(fileName) &&
                                isValidPdfUpload() &&
-                               (isSystemAdmin() || isDeptHeadForDept(departmentId)) &&
+                               canManageDeptContent(departmentId) &&
                                (!firestoreExists('regulations/' + regulationId) ||
                                 (firestoreDoc('regulations/' + regulationId).data.scope == 'DEPARTMENT' &&
                                  firestoreDoc('regulations/' + regulationId).data.departmentId == departmentId));
@@ -228,16 +282,44 @@ service firebase.storage {
       allow delete: if isSignedIn() &&
                        isValidId(departmentId) &&
                        isValidId(regulationId) &&
-                       (isSystemAdmin() || isDeptHeadForDept(departmentId));
+                       canManageDeptContent(departmentId);
     }
 
-    // Post attachment PDFs/documents: mirrors Firestore /posts/{postId} audienceKey and PUBLISHED status checks.
+    // University-wide Post attachments: writable ONLY by System Admin, readable by approved students & staff when published.
+    match /posts/university/{postId}/{fileName} {
+      allow get, list: if isSignedIn() &&
+                          isValidId(postId) &&
+                          isValidAttachmentFileName(fileName) && (
+                            isSystemAdmin() ||
+                            (firestoreExists('posts/' + postId) &&
+                             firestoreDoc('posts/' + postId).data.audienceKey == 'UNIVERSITY' &&
+                             firestoreDoc('posts/' + postId).data.status == 'PUBLISHED' &&
+                             (isApprovedMember() || isApprovedStaff()))
+                          );
+
+      allow create, update: if isSystemAdmin() &&
+                               isValidId(postId) &&
+                               isValidAttachmentFileName(fileName) &&
+                               isValidAttachmentUpload() &&
+                               (!firestoreExists('posts/' + postId) ||
+                                firestoreDoc('posts/' + postId).data.audienceKey == 'UNIVERSITY');
+
+      allow delete: if isSystemAdmin() && isValidId(postId);
+    }
+
+    // Post attachment PDFs/documents: mirrors Firestore /posts/{postId} audienceKey, status, and Faculty course scope.
     match /posts/{departmentId}/{postId}/{fileName} {
       allow get, list: if isSignedIn() &&
                           isValidId(departmentId) &&
                           isValidId(postId) &&
                           isValidAttachmentFileName(fileName) && (
                             canViewDept(departmentId) ||
+                            (isFacultyForDept(departmentId) &&
+                             firestoreExists('posts/' + postId) &&
+                             firestoreDoc('posts/' + postId).data.departmentId == departmentId &&
+                             (firestoreDoc('posts/' + postId).data.status == 'PUBLISHED' ||
+                              ('courseCode' in firestoreDoc('posts/' + postId).data &&
+                               isFacultyForCourse(departmentId, firestoreDoc('posts/' + postId).data.courseCode)))) ||
                             (isApprovedMember() &&
                              firestoreExists('posts/' + postId) &&
                              firestoreDoc('posts/' + postId).data.departmentId == departmentId &&
@@ -249,24 +331,34 @@ service firebase.storage {
                                isValidId(departmentId) &&
                                isValidId(postId) &&
                                isValidAttachmentFileName(fileName) &&
-                               isValidAttachmentUpload() &&
-                               (isSystemAdmin() || isDeptHeadForDept(departmentId)) &&
-                               (!firestoreExists('posts/' + postId) ||
-                                firestoreDoc('posts/' + postId).data.departmentId == departmentId);
+                               isValidAttachmentUpload() && (
+                                 (canManageDeptContent(departmentId) &&
+                                  (!firestoreExists('posts/' + postId) ||
+                                   firestoreDoc('posts/' + postId).data.departmentId == departmentId)) ||
+                                 (isFacultyForDept(departmentId) &&
+                                  firestoreExists('posts/' + postId) &&
+                                  firestoreDoc('posts/' + postId).data.departmentId == departmentId &&
+                                  'courseCode' in firestoreDoc('posts/' + postId).data &&
+                                  isFacultyForCourse(departmentId, firestoreDoc('posts/' + postId).data.courseCode))
+                               );
 
       allow delete: if isSignedIn() &&
                        isValidId(departmentId) &&
                        isValidId(postId) &&
-                       (isSystemAdmin() || isDeptHeadForDept(departmentId));
+                       canManageDeptContent(departmentId);
     }
 
-    // Task attachment PDFs/documents: mirrors Firestore /tasks/{taskId} audienceKey and active status checks.
+    // Task attachment PDFs/documents: mirrors Firestore /tasks/{taskId} audienceKey, active status, and Faculty course scope.
     match /tasks/{departmentId}/{taskId}/{fileName} {
       allow get, list: if isSignedIn() &&
                           isValidId(departmentId) &&
                           isValidId(taskId) &&
                           isValidAttachmentFileName(fileName) && (
                             canViewDept(departmentId) ||
+                            (isFacultyForDept(departmentId) &&
+                             firestoreExists('tasks/' + taskId) &&
+                             firestoreDoc('tasks/' + taskId).data.departmentId == departmentId &&
+                             firestoreDoc('tasks/' + taskId).data.active == true) ||
                             (isApprovedMember() &&
                              firestoreExists('tasks/' + taskId) &&
                              firestoreDoc('tasks/' + taskId).data.departmentId == departmentId &&
@@ -278,15 +370,20 @@ service firebase.storage {
                                isValidId(departmentId) &&
                                isValidId(taskId) &&
                                isValidAttachmentFileName(fileName) &&
-                               isValidAttachmentUpload() &&
-                               (isSystemAdmin() || isDeptHeadForDept(departmentId)) &&
-                               (!firestoreExists('tasks/' + taskId) ||
-                                firestoreDoc('tasks/' + taskId).data.departmentId == departmentId);
+                               isValidAttachmentUpload() && (
+                                 (canManageDeptContent(departmentId) &&
+                                  (!firestoreExists('tasks/' + taskId) ||
+                                   firestoreDoc('tasks/' + taskId).data.departmentId == departmentId)) ||
+                                 (isFacultyForDept(departmentId) &&
+                                  firestoreExists('tasks/' + taskId) &&
+                                  firestoreDoc('tasks/' + taskId).data.departmentId == departmentId &&
+                                  isFacultyForCourse(departmentId, firestoreDoc('tasks/' + taskId).data.courseCode))
+                               );
 
       allow delete: if isSignedIn() &&
                        isValidId(departmentId) &&
                        isValidId(taskId) &&
-                       (isSystemAdmin() || isDeptHeadForDept(departmentId));
+                       canManageDeptContent(departmentId);
     }
   }
 }

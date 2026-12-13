@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Tag
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -58,6 +59,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -250,11 +252,13 @@ fun TaskDetailBottomSheet(
                     OutlinedButton(
                         onClick = onDelete,
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("sheet_archive_task_button")
                     ) {
                         Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("حذف")
+                        Text("أرشفة")
                     }
                 }
             }
@@ -306,6 +310,12 @@ fun TaskEditorDialog(
     majors: List<Major>,
     studyGroups: List<StudyGroup> = emptyList(),
     isBusy: Boolean,
+    estimateAudienceCount: (
+        departmentId: String,
+        majorId: String,
+        groupId: String,
+        academicYear: AcademicYear
+    ) -> Int = { _, _, _, _ -> 0 },
     onDismiss: () -> Unit,
     onSave: (
         existingId: String?,
@@ -323,7 +333,8 @@ fun TaskEditorDialog(
         dueAtMillis: Long,
         points: Int,
         instructorName: String,
-        submissionMethod: String
+        submissionMethod: String,
+        notifyAudience: Boolean
     ) -> Unit
 ) {
     val dept = departments.firstOrNull { it.id == activeDeptId }
@@ -331,7 +342,12 @@ fun TaskEditorDialog(
     val deptMajors = majors.filter { it.departmentId == activeDeptId }
 
     var title by remember(existing) { mutableStateOf(existing?.title.orEmpty()) }
-    var courseCode by remember(existing) { mutableStateOf(existing?.courseCode.orEmpty()) }
+    var courseCode by remember(existing) {
+        mutableStateOf(
+            existing?.courseCode?.takeIf { it.isNotBlank() }
+                ?: if (profile.isFacultyMember) profile.assignedCourseCodes.firstOrNull().orEmpty() else ""
+        )
+    }
     var courseName by remember(existing) { mutableStateOf(existing?.courseName.orEmpty()) }
     var taskType by remember(existing) { mutableStateOf(existing?.taskType ?: AcademicTaskType.ASSIGNMENT) }
     var priority by remember(existing) { mutableStateOf(existing?.priority ?: TaskPriority.MEDIUM) }
@@ -353,6 +369,7 @@ fun TaskEditorDialog(
     var instructorName by remember(existing) { mutableStateOf(existing?.instructorName.orEmpty()) }
     var submissionMethod by remember(existing) { mutableStateOf(existing?.submissionMethod ?: "رفع ملف PDF عبر بوابة القسم") }
     var description by remember(existing) { mutableStateOf(existing?.description.orEmpty()) }
+    var notifyAudience by remember(existing) { mutableStateOf(existing == null) }
 
     val previewDueMillis = remember(daysUntilDue) {
         System.currentTimeMillis() + daysUntilDue.toLong() * 86_400_000L
@@ -566,16 +583,34 @@ fun TaskEditorDialog(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (profile.assignedCourseCodes.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(profile.assignedCourseCodes) { assignedCode ->
+                                FilterChip(
+                                    selected = courseCode.equals(assignedCode, ignoreCase = true),
+                                    onClick = { courseCode = assignedCode },
+                                    label = { Text(assignedCode) }
+                                )
+                            }
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = courseCode,
-                            onValueChange = { courseCode = it },
+                            onValueChange = {
+                                if (!profile.isFacultyMember || profile.assignedCourseCodes.isEmpty()) {
+                                    courseCode = it
+                                }
+                            },
+                            readOnly = profile.isFacultyMember && profile.assignedCourseCodes.isNotEmpty(),
                             label = { Text("الرمز") },
                             placeholder = { Text("CS201") },
                             leadingIcon = { Icon(Icons.Rounded.Tag, contentDescription = null, modifier = Modifier.size(18.dp)) },
                             singleLine = true,
                             shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.weight(0.42f)
+                            modifier = Modifier
+                                .weight(0.42f)
+                                .testTag("task_course_code_input")
                         )
                         OutlinedTextField(
                             value = courseName,
@@ -786,6 +821,79 @@ fun TaskEditorDialog(
                             testTag = "task_editor_group"
                         )
                     }
+                    val majorLabel = deptMajors.firstOrNull { it.id == selectedMajorId }?.nameAr ?: "جميع التخصصات"
+                    val groupLabel = deptGroups.firstOrNull { it.id == selectedGroupId }?.nameAr ?: "جميع المجموعات"
+                    val estimatedStudents = remember(activeDeptId, selectedMajorId, selectedGroupId, academicYear) {
+                        estimateAudienceCount(activeDeptId, selectedMajorId, selectedGroupId, academicYear)
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("task_audience_preview_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = "الجمهور المستهدف: ${dept?.nameAr ?: "القسم"} • $majorLabel • $groupLabel • ${academicYear.arabicLabel}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = "العدد التقديري للطلاب: $estimatedStudents طالب",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.NotificationsActive,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "إرسال تنبيه للطلاب المستهدفين",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "يُظهر التنبيه فورًا في لوحة إشعارات الطلاب",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = notifyAudience,
+                                onCheckedChange = { notifyAudience = it },
+                                modifier = Modifier.testTag("task_editor_notify_switch")
+                            )
+                        }
+                    }
                 }
             }
 
@@ -832,7 +940,8 @@ fun TaskEditorDialog(
                                 computedDue,
                                 pts,
                                 instructorName,
-                                submissionMethod
+                                submissionMethod,
+                                notifyAudience
                             )
                         },
                         enabled = !isBusy,

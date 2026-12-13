@@ -2,6 +2,7 @@ package com.example.domain.model
 
 enum class UserRole(val arabicLabel: String) {
     STUDENT("طالب"),
+    FACULTY_MEMBER("عضو هيئة تدريس"),
     DEPARTMENT_HEAD("رئيس قسم"),
     DEAN("عميد"),
     SYSTEM_ADMIN("مشرف نظام");
@@ -57,6 +58,29 @@ enum class PostCategory(val arabicLabel: String) {
     companion object {
         fun fromRaw(raw: String?): PostCategory =
             entries.firstOrNull { it.name == raw } ?: ANNOUNCEMENT
+    }
+}
+
+enum class AcademicPostScope(val arabicLabel: String) {
+    DEPARTMENT("نطاق القسم"),
+    UNIVERSITY("نطاق الجامعة");
+
+    companion object {
+        fun fromRaw(raw: String?): AcademicPostScope =
+            entries.firstOrNull { it.name == raw } ?: DEPARTMENT
+    }
+}
+
+enum class AnnouncementType(val arabicLabel: String) {
+    GENERAL_NEWS("خبر القسم"),
+    ACADEMIC_UPDATE("تحديث أكاديمي"),
+    URGENT("عاجل ومهم"),
+    EXAM_NOTICE("تعميم اختبارات"),
+    EVENT("فعالية ولقاء");
+
+    companion object {
+        fun fromRaw(raw: String?): AnnouncementType =
+            entries.firstOrNull { it.name == raw } ?: GENERAL_NEWS
     }
 }
 

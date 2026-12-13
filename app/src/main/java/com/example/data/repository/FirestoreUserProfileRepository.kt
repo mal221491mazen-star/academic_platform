@@ -12,6 +12,7 @@ import com.example.domain.repository.AuthUserSession
 import com.example.domain.repository.UserProfileRepository
 import com.example.domain.usecase.SubmitEnrollmentUseCase
 import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -27,12 +28,17 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import java.util.Date
 
 private data class TrustedStaffRoleSnapshot(
     val role: UserRole? = null,
     val active: Boolean = false,
     val assignedDepartmentIds: List<String> = emptyList(),
-    val canManageDepartmentHeads: Boolean = false
+    val assignedCourseCodes: List<String> = emptyList(),
+    val canManageDepartmentHeads: Boolean = false,
+    val canApproveStudents: Boolean = false,
+    val canManageContentAndSchedules: Boolean = false,
+    val delegationExpiresAtMillis: Long = 0L
 )
 
 class FirestoreUserProfileRepository(
@@ -68,12 +74,24 @@ class FirestoreUserProfileRepository(
                     ?.filterIsInstance<String>()
                     ?.filter { it.isNotBlank() }
                     .orEmpty()
+                val courses = (snap.get("assignedCourseCodes") as? List<*>)
+                    ?.filterIsInstance<String>()
+                    ?.map { it.trim().uppercase() }
+                    ?.filter { it.isNotBlank() }
+                    .orEmpty()
                 val canManageHeads = snap.getBoolean("canManageDepartmentHeads") == true
+                val canApproveStudents = snap.getBoolean("canApproveStudents") == true
+                val canManageContent = snap.getBoolean("canManageContentAndSchedules") == true
+                val expiresAtMillis = snap.getTimestamp("delegationExpiresAt")?.toDate()?.time ?: 0L
                 TrustedStaffRoleSnapshot(
                     role = UserRole.fromRaw(roleRaw),
                     active = active,
                     assignedDepartmentIds = depts,
-                    canManageDepartmentHeads = canManageHeads
+                    assignedCourseCodes = courses,
+                    canManageDepartmentHeads = canManageHeads,
+                    canApproveStudents = canApproveStudents,
+                    canManageContentAndSchedules = canManageContent,
+                    delegationExpiresAtMillis = expiresAtMillis
                 )
             }
             .catch { error ->
@@ -126,8 +144,16 @@ class FirestoreUserProfileRepository(
                     ?.filterIsInstance<String>()
                     ?.filter { it.isNotBlank() }
                     .orEmpty()
+                val claimAssignedCourses = (claims["assignedCourseCodes"] as? List<*>)
+                    ?.filterIsInstance<String>()
+                    ?.map { it.trim().uppercase() }
+                    ?.filter { it.isNotBlank() }
+                    .orEmpty()
                 val claimRole = UserRole.fromRaw(claims["role"] as? String)
                 val claimCanManageHeads = claims["canManageDepartmentHeads"] == true
+                val claimCanApproveStudents = claims["canApproveStudents"] == true
+                val claimCanManageContent = claims["canManageContentAndSchedules"] == true
+                val claimExpiresAt = (claims["delegationExpiresAtMillis"] as? Number)?.toLong() ?: 0L
 
                 val hasDeanClaim = isCurrentSession &&
                     claimRole == UserRole.DEAN &&
@@ -135,24 +161,49 @@ class FirestoreUserProfileRepository(
                 val hasDeptHeadClaim = isCurrentSession &&
                     claimRole == UserRole.DEPARTMENT_HEAD &&
                     claimAssignedDepts.isNotEmpty()
+                val hasFacultyClaim = isCurrentSession &&
+                    claimRole == UserRole.FACULTY_MEMBER &&
+                    claimAssignedDepts.isNotEmpty() &&
+                    claimAssignedCourses.isNotEmpty()
 
                 when {
                     hasAdminClaim || isVerifiedBootstrapIdentity -> baseProfile.copy(
                         role = UserRole.SYSTEM_ADMIN,
                         verificationStatus = VerificationStatus.APPROVED,
-                        canManageDepartmentHeads = true
+                        canManageDepartmentHeads = true,
+                        canApproveStudents = true,
+                        canManageContentAndSchedules = true,
+                        delegationExpiresAtMillis = 0L
                     )
                     hasDeanClaim -> baseProfile.copy(
                         role = UserRole.DEAN,
                         verificationStatus = VerificationStatus.APPROVED,
                         assignedDepartmentIds = claimAssignedDepts,
-                        canManageDepartmentHeads = claimCanManageHeads
+                        assignedCourseCodes = emptyList(),
+                        canManageDepartmentHeads = claimCanManageHeads,
+                        canApproveStudents = claimCanApproveStudents,
+                        canManageContentAndSchedules = claimCanManageContent,
+                        delegationExpiresAtMillis = claimExpiresAt
                     )
                     hasDeptHeadClaim -> baseProfile.copy(
                         role = UserRole.DEPARTMENT_HEAD,
                         verificationStatus = VerificationStatus.APPROVED,
                         assignedDepartmentIds = claimAssignedDepts,
-                        canManageDepartmentHeads = false
+                        assignedCourseCodes = emptyList(),
+                        canManageDepartmentHeads = false,
+                        canApproveStudents = false,
+                        canManageContentAndSchedules = false,
+                        delegationExpiresAtMillis = 0L
+                    )
+                    hasFacultyClaim -> baseProfile.copy(
+                        role = UserRole.FACULTY_MEMBER,
+                        verificationStatus = VerificationStatus.APPROVED,
+                        assignedDepartmentIds = claimAssignedDepts,
+                        assignedCourseCodes = claimAssignedCourses,
+                        canManageDepartmentHeads = false,
+                        canApproveStudents = false,
+                        canManageContentAndSchedules = false,
+                        delegationExpiresAtMillis = 0L
                     )
                     staffRole != null &&
                         staffRole.active &&
@@ -161,7 +212,11 @@ class FirestoreUserProfileRepository(
                         role = UserRole.DEAN,
                         verificationStatus = VerificationStatus.APPROVED,
                         assignedDepartmentIds = staffRole.assignedDepartmentIds,
-                        canManageDepartmentHeads = staffRole.canManageDepartmentHeads
+                        assignedCourseCodes = emptyList(),
+                        canManageDepartmentHeads = staffRole.canManageDepartmentHeads,
+                        canApproveStudents = staffRole.canApproveStudents,
+                        canManageContentAndSchedules = staffRole.canManageContentAndSchedules,
+                        delegationExpiresAtMillis = staffRole.delegationExpiresAtMillis
                     )
                     staffRole != null &&
                         staffRole.active &&
@@ -170,13 +225,35 @@ class FirestoreUserProfileRepository(
                         role = UserRole.DEPARTMENT_HEAD,
                         verificationStatus = VerificationStatus.APPROVED,
                         assignedDepartmentIds = staffRole.assignedDepartmentIds,
-                        canManageDepartmentHeads = false
+                        assignedCourseCodes = emptyList(),
+                        canManageDepartmentHeads = false,
+                        canApproveStudents = false,
+                        canManageContentAndSchedules = false,
+                        delegationExpiresAtMillis = 0L
+                    )
+                    staffRole != null &&
+                        staffRole.active &&
+                        staffRole.role == UserRole.FACULTY_MEMBER &&
+                        staffRole.assignedDepartmentIds.isNotEmpty() &&
+                        staffRole.assignedCourseCodes.isNotEmpty() -> baseProfile.copy(
+                        role = UserRole.FACULTY_MEMBER,
+                        verificationStatus = VerificationStatus.APPROVED,
+                        assignedDepartmentIds = staffRole.assignedDepartmentIds,
+                        assignedCourseCodes = staffRole.assignedCourseCodes,
+                        canManageDepartmentHeads = false,
+                        canApproveStudents = false,
+                        canManageContentAndSchedules = false,
+                        delegationExpiresAtMillis = 0L
                     )
                     // Never trust a client-controlled profile field on /users/{uid} to grant admin or staff roles.
                     else -> baseProfile.copy(
                         role = UserRole.STUDENT,
                         assignedDepartmentIds = emptyList(),
-                        canManageDepartmentHeads = false
+                        assignedCourseCodes = emptyList(),
+                        canManageDepartmentHeads = false,
+                        canApproveStudents = false,
+                        canManageContentAndSchedules = false,
+                        delegationExpiresAtMillis = 0L
                     )
                 }
             }
@@ -260,13 +337,18 @@ class FirestoreUserProfileRepository(
                         "studentNumber" to studentNumber,
                         "role" to UserRole.STUDENT.name,
                         "verificationStatus" to VerificationStatus.PENDING.name,
+                        "statusReason" to "",
                         "collegeId" to collegeId,
                         "departmentId" to departmentId,
                         "majorId" to majorId,
                         "groupId" to groupId,
                         "academicYear" to academicYear.name,
                         "assignedDepartmentIds" to emptyList<String>(),
+                        "assignedCourseCodes" to emptyList<String>(),
                         "canManageDepartmentHeads" to false,
+                        "canApproveStudents" to false,
+                        "canManageContentAndSchedules" to false,
+                        "delegationExpiresAt" to null,
                         "rosterBound" to false,
                         "notificationsEnabled" to true,
                         "createdAt" to FieldValue.serverTimestamp(),
@@ -290,6 +372,7 @@ class FirestoreUserProfileRepository(
                         "groupId" to groupId,
                         "academicYear" to academicYear.name,
                         "verificationStatus" to VerificationStatus.PENDING.name,
+                        "statusReason" to "",
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
@@ -330,13 +413,18 @@ class FirestoreUserProfileRepository(
                         "studentNumber" to "",
                         "role" to UserRole.STUDENT.name,
                         "verificationStatus" to VerificationStatus.PENDING.name,
+                        "statusReason" to "",
                         "collegeId" to "col_eng",
                         "departmentId" to "dept_cs",
                         "majorId" to "major_ai",
                         "groupId" to "",
                         "academicYear" to AcademicYear.ALL.name,
                         "assignedDepartmentIds" to emptyList<String>(),
+                        "assignedCourseCodes" to emptyList<String>(),
                         "canManageDepartmentHeads" to false,
+                        "canApproveStudents" to false,
+                        "canManageContentAndSchedules" to false,
+                        "delegationExpiresAt" to null,
                         "rosterBound" to false,
                         "notificationsEnabled" to true,
                         "createdAt" to FieldValue.serverTimestamp(),
@@ -363,15 +451,18 @@ class FirestoreUserProfileRepository(
 
     override suspend fun updateVerificationStatus(
         targetUid: String,
-        newStatus: VerificationStatus
+        newStatus: VerificationStatus,
+        reason: String
     ): Result<Unit> {
         val docPath = "users/$targetUid"
         return try {
             requireUserId()
             require(targetUid.isNotBlank())
+            val effectiveReason = if (newStatus == VerificationStatus.APPROVED) "" else reason.trim()
             db.collection("users").document(targetUid).update(
                 mapOf(
                     "verificationStatus" to newStatus.name,
+                    "statusReason" to effectiveReason,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -399,6 +490,7 @@ class FirestoreUserProfileRepository(
             db.collection("users").document(targetUid).update(
                 mapOf(
                     "verificationStatus" to VerificationStatus.APPROVED.name,
+                    "statusReason" to "",
                     "studentNumber" to studentNumber,
                     "majorId" to majorId,
                     "groupId" to groupId,
@@ -421,7 +513,11 @@ class FirestoreUserProfileRepository(
         role: UserRole,
         verificationStatus: VerificationStatus,
         assignedDepartmentIds: List<String>,
-        canManageDepartmentHeads: Boolean
+        canManageDepartmentHeads: Boolean,
+        assignedCourseCodes: List<String>,
+        canApproveStudents: Boolean,
+        canManageContentAndSchedules: Boolean,
+        delegationExpiresAtMillis: Long
     ): Result<Unit> {
         val docPath = "users/$targetUid"
         return try {
@@ -431,17 +527,34 @@ class FirestoreUserProfileRepository(
                 "SYSTEM_ADMIN promotion requires trusted server provisioning."
             }
             val cleanDeptIds = if (role == UserRole.STUDENT) emptyList() else assignedDepartmentIds.distinct()
+            val cleanCourseCodes = if (role == UserRole.FACULTY_MEMBER) {
+                assignedCourseCodes.map { it.trim().uppercase() }.filter { it.isNotBlank() }.distinct()
+            } else emptyList()
             val effectiveCanManageHeads = role == UserRole.DEAN && canManageDepartmentHeads
+            val effectiveCanApproveStudents = role == UserRole.DEAN && canApproveStudents
+            val effectiveCanManageContent = role == UserRole.DEAN && canManageContentAndSchedules
+            val effectiveExpiryTimestamp = if (
+                role == UserRole.DEAN &&
+                (effectiveCanManageHeads || effectiveCanApproveStudents || effectiveCanManageContent) &&
+                delegationExpiresAtMillis > 0L
+            ) {
+                Timestamp(Date(delegationExpiresAtMillis))
+            } else null
+
             val batch = db.batch()
             val staffRoleRef = db.collection("staff_roles").document(targetUid)
-            if (role == UserRole.DEPARTMENT_HEAD || role == UserRole.DEAN) {
+            if (role == UserRole.DEPARTMENT_HEAD || role == UserRole.DEAN || role == UserRole.FACULTY_MEMBER) {
                 batch.set(
                     staffRoleRef,
                     mapOf(
                         "uid" to targetUid,
                         "role" to role.name,
                         "assignedDepartmentIds" to cleanDeptIds,
+                        "assignedCourseCodes" to cleanCourseCodes,
                         "canManageDepartmentHeads" to effectiveCanManageHeads,
+                        "canApproveStudents" to effectiveCanApproveStudents,
+                        "canManageContentAndSchedules" to effectiveCanManageContent,
+                        "delegationExpiresAt" to effectiveExpiryTimestamp,
                         "active" to true,
                         "assignedByUid" to currentUid,
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -456,7 +569,11 @@ class FirestoreUserProfileRepository(
                     "role" to role.name,
                     "verificationStatus" to verificationStatus.name,
                     "assignedDepartmentIds" to cleanDeptIds,
+                    "assignedCourseCodes" to cleanCourseCodes,
                     "canManageDepartmentHeads" to effectiveCanManageHeads,
+                    "canApproveStudents" to effectiveCanApproveStudents,
+                    "canManageContentAndSchedules" to effectiveCanManageContent,
+                    "delegationExpiresAt" to effectiveExpiryTimestamp,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )

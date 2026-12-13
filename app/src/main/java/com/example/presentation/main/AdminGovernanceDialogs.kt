@@ -40,11 +40,36 @@ internal fun RoleAssignmentDialog(
     targetUser: UserProfile,
     departments: List<Department>,
     onDismiss: () -> Unit,
-    onConfirm: (UserRole, VerificationStatus, List<String>, Boolean) -> Unit
+    onConfirm: (
+        UserRole,
+        VerificationStatus,
+        List<String>,
+        Boolean,
+        List<String>,
+        Boolean,
+        Boolean,
+        Long
+    ) -> Unit
 ) {
-    val allowedRoles = remember(actor.isSystemAdmin) {
-        if (actor.isSystemAdmin) listOf(UserRole.STUDENT, UserRole.DEPARTMENT_HEAD, UserRole.DEAN)
-        else listOf(UserRole.STUDENT, UserRole.DEPARTMENT_HEAD)
+    val allowedRoles = remember(actor) {
+        when {
+            actor.isSystemAdmin -> listOf(
+                UserRole.STUDENT,
+                UserRole.FACULTY_MEMBER,
+                UserRole.DEPARTMENT_HEAD,
+                UserRole.DEAN
+            )
+            actor.isDean && actor.canManageDepartmentHeads -> listOf(
+                UserRole.STUDENT,
+                UserRole.FACULTY_MEMBER,
+                UserRole.DEPARTMENT_HEAD
+            )
+            actor.isDepartmentHead -> listOf(
+                UserRole.STUDENT,
+                UserRole.FACULTY_MEMBER
+            )
+            else -> listOf(UserRole.STUDENT)
+        }
     }
     val assignableDepartments = remember(departments, actor) {
         if (actor.isSystemAdmin) departments
@@ -53,19 +78,60 @@ internal fun RoleAssignmentDialog(
 
     var selectedRole by remember {
         mutableStateOf(
-            when (targetUser.role) {
-                UserRole.SYSTEM_ADMIN -> UserRole.DEPARTMENT_HEAD
-                UserRole.DEAN -> if (actor.isSystemAdmin) UserRole.DEAN else UserRole.DEPARTMENT_HEAD
-                else -> targetUser.role
+            when {
+                targetUser.role in allowedRoles -> targetUser.role
+                UserRole.FACULTY_MEMBER in allowedRoles && targetUser.role == UserRole.STUDENT -> UserRole.FACULTY_MEMBER
+                else -> allowedRoles.first()
             }
         )
     }
     val selectedDepts = remember {
         mutableStateListOf<String>().apply {
-            addAll(targetUser.assignedDepartmentIds.filter { deptId -> assignableDepartments.any { it.id == deptId } })
+            val existing = targetUser.assignedDepartmentIds.filter { deptId ->
+                assignableDepartments.any { it.id == deptId }
+            }
+            if (existing.isNotEmpty()) {
+                addAll(existing)
+            } else if (targetUser.departmentId.isNotBlank() &&
+                assignableDepartments.any { it.id == targetUser.departmentId }
+            ) {
+                add(targetUser.departmentId)
+            }
         }
     }
+    var courseCodesText by remember {
+        mutableStateOf(targetUser.assignedCourseCodes.joinToString(", "))
+    }
     var canManageHeads by remember { mutableStateOf(targetUser.canManageDepartmentHeads) }
+    var canApproveStudents by remember { mutableStateOf(targetUser.canApproveStudents) }
+    var canManageContentAndSchedules by remember { mutableStateOf(targetUser.canManageContentAndSchedules) }
+    var delegationExpiryDays by remember {
+        mutableStateOf(
+            if (targetUser.delegationExpiresAtMillis <= 0L) 0
+            else {
+                val remDays = ((targetUser.delegationExpiresAtMillis - System.currentTimeMillis()) / 86_400_000L).toInt()
+                when {
+                    remDays <= 35 -> 30
+                    remDays <= 100 -> 90
+                    else -> 180
+                }
+            }
+        )
+    }
+
+    val parsedCourseCodes = remember(courseCodesText) {
+        courseCodesText
+            .split(',', '،', ';', '\n', ' ')
+            .map { it.trim().uppercase() }
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
+    val isFormValid = when (selectedRole) {
+        UserRole.STUDENT -> true
+        UserRole.FACULTY_MEMBER -> selectedDepts.isNotEmpty() && parsedCourseCodes.isNotEmpty()
+        UserRole.DEPARTMENT_HEAD, UserRole.DEAN -> selectedDepts.isNotEmpty()
+        UserRole.SYSTEM_ADMIN -> false
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -80,7 +146,7 @@ internal fun RoleAssignmentDialog(
                         selected = selectedRole == role,
                         onClick = {
                             selectedRole = role
-                            if ((role == UserRole.DEPARTMENT_HEAD || role == UserRole.DEAN) &&
+                            if (role != UserRole.STUDENT &&
                                 selectedDepts.isEmpty() &&
                                 targetUser.departmentId.isNotBlank() &&
                                 assignableDepartments.any { it.id == targetUser.departmentId }
@@ -89,6 +155,9 @@ internal fun RoleAssignmentDialog(
                             }
                             if (role != UserRole.DEAN) {
                                 canManageHeads = false
+                                canApproveStudents = false
+                                canManageContentAndSchedules = false
+                                delegationExpiryDays = 0
                             }
                         },
                         label = { Text(role.arabicLabel) },
@@ -96,6 +165,50 @@ internal fun RoleAssignmentDialog(
                             .fillMaxWidth()
                             .testTag("role_option_${role.name.lowercase()}")
                     )
+                }
+
+                if (targetUser.role != UserRole.STUDENT && UserRole.STUDENT in allowedRoles) {
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = {
+                            onConfirm(
+                                UserRole.STUDENT,
+                                VerificationStatus.APPROVED,
+                                emptyList(),
+                                false,
+                                emptyList(),
+                                false,
+                                false,
+                                0L
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("revoke_role_to_student_button")
+                    ) {
+                        Text("إلغاء التكليف وإرجاع إلى طالب")
+                    }
+                }
+
+                if (selectedRole == UserRole.FACULTY_MEMBER) {
+                    OutlinedTextField(
+                        value = courseCodesText,
+                        onValueChange = { courseCodesText = it },
+                        label = { Text("رموز المقررات المسندة (مثال: CS101, IT204)") },
+                        supportingText = {
+                            Text("افصل بين رموز المقررات بفاصلة أو مسافة")
+                        },
+                        singleLine = false,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("faculty_course_codes_input")
+                    )
+                    if (parsedCourseCodes.isEmpty()) {
+                        Text(
+                            text = "يرجى إدخال رمز مقرر واحد على الأقل لعضو هيئة التدريس.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
 
                 if (selectedRole == UserRole.DEAN && actor.isSystemAdmin) {
@@ -106,10 +219,10 @@ internal fun RoleAssignmentDialog(
                     ) {
                         Column(
                             modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "يشرف العميد على الأقسام المسندة إليه ويطلع على تقاريرها وجداولها ومنشوراتها.",
+                                text = "الوضع الافتراضي للعميد هو الإشراف والقراءة فقط؛ اختر التفويضات الاختيارية ومُدّتها:",
                                 style = MaterialTheme.typography.bodySmall
                             )
                             Row(
@@ -118,7 +231,7 @@ internal fun RoleAssignmentDialog(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "تفويض اعتماد رؤساء الأقسام",
+                                    text = "تفويض إدارة رؤساء الأقسام وأعضاء التدريس",
                                     style = MaterialTheme.typography.labelLarge,
                                     modifier = Modifier.weight(1f)
                                 )
@@ -128,11 +241,61 @@ internal fun RoleAssignmentDialog(
                                     modifier = Modifier.testTag("dean_delegate_heads_switch")
                                 )
                             }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "تفويض اعتماد وقبول الطلاب",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Switch(
+                                    checked = canApproveStudents,
+                                    onCheckedChange = { canApproveStudents = it },
+                                    modifier = Modifier.testTag("dean_delegate_approve_students_switch")
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "تفويض إدارة المحتوى والجداول واللوائح",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Switch(
+                                    checked = canManageContentAndSchedules,
+                                    onCheckedChange = { canManageContentAndSchedules = it },
+                                    modifier = Modifier.testTag("dean_delegate_content_switch")
+                                )
+                            }
+
+                            Text("مدة صلاحية التفويض:", style = MaterialTheme.typography.labelMedium)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(0 to "بدون انتهاء", 30 to "30 يوم", 90 to "90 يوم", 180 to "180 يوم").forEach { (days, label) ->
+                                    FilterChip(
+                                        selected = delegationExpiryDays == days,
+                                        onClick = { delegationExpiryDays = days },
+                                        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                        modifier = Modifier.testTag("dean_expiry_$days")
+                                    )
+                                }
+                            }
                         }
                     }
                 }
 
-                if (selectedRole == UserRole.DEPARTMENT_HEAD || selectedRole == UserRole.DEAN) {
+                if (selectedRole == UserRole.FACULTY_MEMBER ||
+                    selectedRole == UserRole.DEPARTMENT_HEAD ||
+                    selectedRole == UserRole.DEAN
+                ) {
                     Text("الأقسام المسندة:", style = MaterialTheme.typography.labelLarge)
                     assignableDepartments.forEach { dept ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -167,13 +330,22 @@ internal fun RoleAssignmentDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = selectedRole == UserRole.STUDENT || selectedDepts.isNotEmpty(),
+                enabled = isFormValid,
                 onClick = {
+                    val isDeanGrant = selectedRole == UserRole.DEAN && actor.isSystemAdmin
+                    val hasAnyDeanFlag = isDeanGrant && (canManageHeads || canApproveStudents || canManageContentAndSchedules)
+                    val expiresAtMillis = if (hasAnyDeanFlag && delegationExpiryDays > 0) {
+                        System.currentTimeMillis() + delegationExpiryDays.toLong() * 86_400_000L
+                    } else 0L
                     onConfirm(
                         selectedRole,
                         VerificationStatus.APPROVED,
-                        selectedDepts.toList(),
-                        selectedRole == UserRole.DEAN && canManageHeads && actor.isSystemAdmin
+                        if (selectedRole == UserRole.STUDENT) emptyList() else selectedDepts.toList(),
+                        isDeanGrant && canManageHeads,
+                        if (selectedRole == UserRole.FACULTY_MEMBER) parsedCourseCodes else emptyList(),
+                        isDeanGrant && canApproveStudents,
+                        isDeanGrant && canManageContentAndSchedules,
+                        expiresAtMillis
                     )
                 },
                 modifier = Modifier.testTag("confirm_role_assignment_button")

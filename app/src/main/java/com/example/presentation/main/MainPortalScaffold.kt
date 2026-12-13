@@ -1,6 +1,10 @@
 package com.example.presentation.main
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -49,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,12 +66,20 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.model.AcademicPost
+import com.example.domain.model.AcademicPostScope
+import com.example.domain.model.AcademicYear
+import com.example.domain.model.PostCategory
 import com.example.domain.model.PostStatus
+import com.example.domain.model.TargetedNotification
 import com.example.domain.model.UserProfile
 import com.example.domain.model.VerificationStatus
 import com.example.domain.repository.AuthUserSession
+import com.example.presentation.common.AcademicNotificationHelper
 import com.example.presentation.common.UiState
 
 enum class PortalTab(
@@ -90,10 +103,15 @@ fun MainPortalHost(
     viewModel: MainPortalViewModel,
     initialPostIdToOpen: String? = null,
     onConsumedInitialPost: () -> Unit = {},
+    initialTaskIdToOpen: String? = null,
+    onConsumedInitialTask: () -> Unit = {},
+    initialNotificationIdToMarkRead: String? = null,
+    onConsumedInitialNotification: () -> Unit = {},
     initialTabToOpen: PortalTab? = null,
     onConsumedInitialTab: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val profile by viewModel.profile.collectAsStateWithLifecycle()
     val colleges by viewModel.colleges.collectAsStateWithLifecycle()
     val departments by viewModel.departments.collectAsStateWithLifecycle()
@@ -114,6 +132,7 @@ fun MainPortalHost(
     val selectedDeptId by viewModel.selectedManagementDeptId.collectAsStateWithLifecycle()
     val feedbackMessage by viewModel.feedbackMessage.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val uploadProgress by viewModel.uploadProgress.collectAsStateWithLifecycle()
     val studentImportUiState by viewModel.studentImportUiState.collectAsStateWithLifecycle()
     val scheduleImportUiState by viewModel.scheduleImportUiState.collectAsStateWithLifecycle()
 
@@ -122,6 +141,7 @@ fun MainPortalHost(
     var currentTab by remember { mutableStateOf(PortalTab.FEED) }
     var activeDetailPost by remember { mutableStateOf<AcademicPost?>(null) }
     var isEditingPost by remember { mutableStateOf(false) }
+    var isComposingAnnouncement by remember { mutableStateOf(false) }
     var editingTargetPost by remember { mutableStateOf<AcademicPost?>(null) }
     var showNotificationsOverlay by remember { mutableStateOf(false) }
     var showProfileOverlayForStaff by remember { mutableStateOf(false) }
@@ -129,6 +149,26 @@ fun MainPortalHost(
     var showStudentImportOverlay by remember { mutableStateOf(false) }
     var showScheduleImportOverlay by remember { mutableStateOf(false) }
     var deanRoleDialogTarget by remember { mutableStateOf<UserProfile?>(null) }
+    var pendingTaskIdForScreen by remember { mutableStateOf<String?>(null) }
+    var hasNotificationPermission by remember {
+        mutableStateOf(AcademicNotificationHelper.hasNotificationPermission(context))
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotificationPermission = granted || AcademicNotificationHelper.hasNotificationPermission(context)
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotificationPermission = AcademicNotificationHelper.hasNotificationPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val unreadCount = remember(notificationsState) {
         (notificationsState as? UiState.Success)?.data?.count { !it.isRead } ?: 0
@@ -146,10 +186,34 @@ fun MainPortalHost(
         (affiliationRequestsState as? UiState.Success)?.data.orEmpty()
     }
 
-    LaunchedEffect(notificationsState, profile.notificationsEnabled) {
+    LaunchedEffect(profile.uid, profile.notificationsEnabled, hasNotificationPermission) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            profile.uid.isNotBlank() &&
+            profile.notificationsEnabled &&
+            !hasNotificationPermission &&
+            !AcademicNotificationHelper.hasPromptedNotificationPermission(context, profile.uid)
+        ) {
+            AcademicNotificationHelper.markPromptedNotificationPermission(context, profile.uid)
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    LaunchedEffect(notificationsState, profile.notificationsEnabled, hasNotificationPermission) {
         val list = (notificationsState as? UiState.Success)?.data
         if (list != null) {
             viewModel.dispatchDeviceAlertsIfNeeded(context, list, profile.notificationsEnabled)
+        }
+    }
+
+    LaunchedEffect(tasksState, profile.isStaff, profile.notificationsEnabled, hasNotificationPermission) {
+        if (!profile.isStaff) {
+            val tasks = (tasksState as? UiState.Success)?.data ?: return@LaunchedEffect
+            val remindersEnabled = AcademicNotificationHelper.isTaskRemindersEnabled(context) && profile.notificationsEnabled
+            AcademicNotificationHelper.sync24HourTaskReminders(
+                context = context,
+                tasks = tasks,
+                enabled = remindersEnabled
+            )
         }
     }
 
@@ -160,16 +224,55 @@ fun MainPortalHost(
         }
     }
 
-    LaunchedEffect(initialPostIdToOpen, postsState) {
-        if (!initialPostIdToOpen.isNullOrBlank() && postsState is UiState.Success) {
-            val found = (postsState as UiState.Success<List<AcademicPost>>).data
-                .firstOrNull { it.id == initialPostIdToOpen }
-            if (found != null && (profile.isStaff || found.status == PostStatus.PUBLISHED)) {
-                activeDetailPost = found
-            } else {
-                snackbarHostState.showSnackbar("عذرًا، هذا المنشور لم يعد متاحًا حاليًا.")
+    LaunchedEffect(initialNotificationIdToMarkRead, profile.uid) {
+        if (!initialNotificationIdToMarkRead.isNullOrBlank() && profile.uid.isNotBlank()) {
+            viewModel.markNotificationRead(initialNotificationIdToMarkRead)
+            onConsumedInitialNotification()
+        }
+    }
+
+    LaunchedEffect(initialTaskIdToOpen) {
+        if (!initialTaskIdToOpen.isNullOrBlank()) {
+            currentTab = PortalTab.TASKS
+            pendingTaskIdForScreen = initialTaskIdToOpen
+            showNotificationsOverlay = false
+            showProfileOverlayForStaff = false
+            showDeanDashboardOverlay = false
+            showStudentImportOverlay = false
+            showScheduleImportOverlay = false
+            activeDetailPost = null
+            if (initialPostIdToOpen == initialTaskIdToOpen) {
+                onConsumedInitialPost()
             }
-            onConsumedInitialPost()
+            onConsumedInitialTask()
+        }
+    }
+
+    LaunchedEffect(initialPostIdToOpen, postsState, initialTabToOpen, initialTaskIdToOpen) {
+        val targetPostId = initialPostIdToOpen?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        if (targetPostId == initialTaskIdToOpen) return@LaunchedEffect
+        if (postsState is UiState.Success) {
+            val found = (postsState as UiState.Success<List<AcademicPost>>).data
+                .firstOrNull { it.id == targetPostId }
+            if (found != null && (profile.isStaff || profile.isFacultyMember || found.status == PostStatus.PUBLISHED)) {
+                showNotificationsOverlay = false
+                showProfileOverlayForStaff = false
+                activeDetailPost = found
+                onConsumedInitialPost()
+            } else if (initialTabToOpen == PortalTab.SCHEDULE || initialTabToOpen == PortalTab.REGULATIONS || initialTabToOpen == PortalTab.TASKS) {
+                onConsumedInitialPost()
+            } else {
+                viewModel.resolvePostForNotification(targetPostId) { resolved ->
+                    if (resolved != null && (profile.isStaff || profile.isFacultyMember || resolved.status == PostStatus.PUBLISHED)) {
+                        showNotificationsOverlay = false
+                        showProfileOverlayForStaff = false
+                        activeDetailPost = resolved
+                    } else {
+                        viewModel.showFeedback("عذرًا، هذا المنشور لم يعد متاحًا حاليًا.")
+                    }
+                    onConsumedInitialPost()
+                }
+            }
         }
     }
 
@@ -183,6 +286,46 @@ fun MainPortalHost(
             showScheduleImportOverlay = false
             activeDetailPost = null
             onConsumedInitialTab()
+        }
+    }
+
+    val handleNotificationClick: (TargetedNotification) -> Unit = { notification ->
+        viewModel.markNotificationRead(notification.id)
+        val cachedPost = (postsState as? UiState.Success)?.data?.firstOrNull { it.id == notification.postId }
+        val isCachedViewable = cachedPost != null && (profile.isStaff || profile.isFacultyMember || cachedPost.status == PostStatus.PUBLISHED)
+        when {
+            isCachedViewable -> {
+                showNotificationsOverlay = false
+                activeDetailPost = cachedPost
+            }
+            notification.category == PostCategory.TASK -> {
+                showNotificationsOverlay = false
+                activeDetailPost = null
+                currentTab = PortalTab.TASKS
+                if (notification.postId.isNotBlank()) {
+                    pendingTaskIdForScreen = notification.postId
+                }
+            }
+            notification.category == PostCategory.SCHEDULE -> {
+                showNotificationsOverlay = false
+                activeDetailPost = null
+                currentTab = PortalTab.SCHEDULE
+            }
+            notification.category == PostCategory.REGULATION -> {
+                showNotificationsOverlay = false
+                activeDetailPost = null
+                currentTab = PortalTab.REGULATIONS
+            }
+            else -> {
+                viewModel.resolvePostForNotification(notification.postId) { resolved ->
+                    if (resolved != null && (profile.isStaff || profile.isFacultyMember || resolved.status == PostStatus.PUBLISHED)) {
+                        showNotificationsOverlay = false
+                        activeDetailPost = resolved
+                    } else {
+                        viewModel.showFeedback("عذرًا، هذا المنشور لم يعد متاحًا حاليًا.")
+                    }
+                }
+            }
         }
     }
 
@@ -225,6 +368,55 @@ fun MainPortalHost(
         }
     }
 
+    if (isComposingAnnouncement) {
+        AnnouncementBoardComposerScreen(
+            existingPost = editingTargetPost,
+            profile = profile,
+            departments = departments,
+            majors = majors,
+            studyGroups = studyGroups,
+            defaultDepartmentId = selectedDeptId,
+            isBusy = isBusy,
+            uploadProgress = uploadProgress,
+            estimateAudienceCount = viewModel::estimateAudienceCount,
+            onBack = {
+                if (!uploadProgress.isUploading) {
+                    isComposingAnnouncement = false
+                    editingTargetPost = null
+                }
+            },
+            onPublishOrSave = { existing, title, content, annType, pinned, status, colId, deptId, majId, grpId, year, atts, notify, scope, courseCode, isSharedCourse ->
+                viewModel.savePost(
+                    existingPost = existing,
+                    title = title,
+                    content = content,
+                    category = PostCategory.ANNOUNCEMENT,
+                    status = status,
+                    collegeId = colId,
+                    departmentId = deptId,
+                    majorId = majId,
+                    groupId = grpId,
+                    academicYear = year,
+                    dueAtMillis = null,
+                    courseName = null,
+                    taskInstructions = null,
+                    attachments = atts,
+                    notifyAudience = notify,
+                    pinned = pinned,
+                    announcementType = annType,
+                    scope = scope,
+                    courseCode = courseCode,
+                    isSharedCourse = isSharedCourse
+                ) {
+                    isComposingAnnouncement = false
+                    editingTargetPost = null
+                }
+            },
+            onShowMessage = viewModel::showFeedback
+        )
+        return
+    }
+
     if (isEditingPost) {
         PostEditorScreen(
             existingPost = editingTargetPost,
@@ -234,11 +426,15 @@ fun MainPortalHost(
             studyGroups = studyGroups,
             defaultDepartmentId = selectedDeptId,
             isBusy = isBusy,
+            uploadProgress = uploadProgress,
+            estimateAudienceCount = viewModel::estimateAudienceCount,
             onBack = {
-                isEditingPost = false
-                editingTargetPost = null
+                if (!uploadProgress.isUploading) {
+                    isEditingPost = false
+                    editingTargetPost = null
+                }
             },
-            onSave = { existing, title, content, category, status, colId, deptId, majId, grpId, year, dueAt, course, instructions, atts, notify ->
+            onSave = { existing, title, content, category, status, colId, deptId, majId, grpId, year, dueAt, course, instructions, atts, notify, pinned, annType, scope, courseCode, isSharedCourse ->
                 viewModel.savePost(
                     existingPost = existing,
                     title = title,
@@ -254,7 +450,12 @@ fun MainPortalHost(
                     courseName = course,
                     taskInstructions = instructions,
                     attachments = atts,
-                    notifyAudience = notify
+                    notifyAudience = notify,
+                    pinned = pinned,
+                    announcementType = annType,
+                    scope = scope,
+                    courseCode = courseCode,
+                    isSharedCourse = isSharedCourse
                 ) {
                     isEditingPost = false
                     editingTargetPost = null
@@ -310,6 +511,7 @@ fun MainPortalHost(
             notificationDispatchesState = notificationDispatchesState,
             onSelectDepartment = viewModel::selectManagementDepartment,
             onOpenRoleDialog = { deanRoleDialogTarget = it },
+            onExportCsv = viewModel::exportCsvToUri,
             onBack = { showDeanDashboardOverlay = false }
         )
         deanRoleDialogTarget?.let { target ->
@@ -318,8 +520,18 @@ fun MainPortalHost(
                 targetUser = target,
                 departments = departments,
                 onDismiss = { deanRoleDialogTarget = null },
-                onConfirm = { newRole, newStatus, assignedIds, canManageHeads ->
-                    viewModel.assignRole(target, newRole, newStatus, assignedIds, canManageHeads)
+                onConfirm = { newRole, newStatus, assignedIds, canManageHeads, assignedCourses, canApproveStudents, canManageContent, delegationExpiresAt ->
+                    viewModel.assignRole(
+                        targetUser = target,
+                        role = newRole,
+                        status = newStatus,
+                        deptIds = assignedIds,
+                        canManageDepartmentHeads = canManageHeads,
+                        assignedCourseCodes = assignedCourses,
+                        canApproveStudents = canApproveStudents,
+                        canManageContentAndSchedules = canManageContent,
+                        delegationExpiresAtMillis = delegationExpiresAt
+                    )
                     deanRoleDialogTarget = null
                 }
             )
@@ -338,10 +550,17 @@ fun MainPortalHost(
             onBack = { activeDetailPost = null },
             onEdit = { post ->
                 editingTargetPost = post
-                isEditingPost = true
+                if (post.category == PostCategory.ANNOUNCEMENT) {
+                    isComposingAnnouncement = true
+                } else {
+                    isEditingPost = true
+                }
             },
             onChangeStatus = { post, status, notify ->
                 viewModel.changePostStatus(post, status, notify)
+            },
+            onTogglePin = { post, newPinned ->
+                viewModel.toggleAnnouncementPinned(post, newPinned)
             },
             onShowMessage = viewModel::showFeedback
         )
@@ -368,16 +587,7 @@ fun MainPortalHost(
         ) { innerPadding ->
             NotificationsScreen(
                 notificationsState = notificationsState,
-                onNotificationClick = { notification ->
-                    viewModel.markNotificationRead(notification.id)
-                    val target = (postsState as? UiState.Success)?.data?.firstOrNull { it.id == notification.postId }
-                    if (target != null && (profile.isStaff || target.status == PostStatus.PUBLISHED)) {
-                        showNotificationsOverlay = false
-                        activeDetailPost = target
-                    } else {
-                        viewModel.showFeedback("عذرًا، هذا المنشور لم يعد متاحًا حاليًا.")
-                    }
-                },
+                onNotificationClick = handleNotificationClick,
                 onMarkAllRead = { list -> viewModel.markAllNotificationsRead(list) },
                 modifier = Modifier.padding(innerPadding)
             )
@@ -414,6 +624,7 @@ fun MainPortalHost(
                 isBusy = isBusy,
                 onToggleNotifications = viewModel::toggleNotificationsEnabled,
                 onSubmitAffiliationChangeRequest = viewModel::submitAffiliationChangeRequest,
+                onExportCsv = viewModel::exportCsvToUri,
                 onSignOut = viewModel::signOut,
                 modifier = Modifier.padding(innerPadding)
             )
@@ -581,18 +792,27 @@ fun MainPortalHost(
             },
             floatingActionButton = {
                 val activeMgmtDept = selectedDeptId.ifBlank { profile.assignedDepartmentIds.firstOrNull().orEmpty() }
-                if (profile.canManageDepartment(activeMgmtDept) && (currentTab == PortalTab.FEED || currentTab == PortalTab.ADMIN)) {
+                val canShowFab = (currentTab == PortalTab.ADMIN && profile.canManageDepartment(activeMgmtDept)) ||
+                    (currentTab == PortalTab.FEED && profile.canCreateAnyCourseContent(activeMgmtDept))
+                if (canShowFab) {
                     FloatingActionButton(
                         onClick = {
                             editingTargetPost = null
-                            isEditingPost = true
+                            if (currentTab == PortalTab.FEED) {
+                                isComposingAnnouncement = true
+                            } else {
+                                isEditingPost = true
+                            }
                         },
                         shape = RoundedCornerShape(16.dp),
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.testTag("fab_create_post")
                     ) {
-                        Icon(Icons.Rounded.Add, contentDescription = "إنشاء منشور")
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = if (currentTab == PortalTab.FEED) "نشر خبر أو تحديث" else "إنشاء منشور"
+                        )
                     }
                 }
             },
@@ -642,6 +862,7 @@ fun MainPortalHost(
                                 profile = profile,
                                 departments = departments,
                                 majors = majors,
+                                studyGroups = studyGroups,
                                 announcementsState = announcementsState,
                                 tasksState = tasksState,
                                 schedulesState = schedulesState,
@@ -654,7 +875,17 @@ fun MainPortalHost(
                                 onOpenAnnouncement = { activeDetailPost = it },
                                 onCreateAnnouncement = {
                                     editingTargetPost = null
-                                    isEditingPost = true
+                                    isComposingAnnouncement = true
+                                },
+                                onEditAnnouncement = { post ->
+                                    editingTargetPost = post
+                                    isComposingAnnouncement = true
+                                },
+                                onTogglePin = { post, newPinned ->
+                                    viewModel.toggleAnnouncementPinned(post, newPinned)
+                                },
+                                onQuickPublish = { post ->
+                                    viewModel.changePostStatus(post, PostStatus.PUBLISHED, post.notifyAudience)
                                 },
                                 onSeedSampleAnnouncements = viewModel::seedSampleAnnouncements,
                                 onNavigateTab = { targetTab ->
@@ -691,6 +922,18 @@ fun MainPortalHost(
                                 tasksState = tasksState,
                                 selectedManagementDeptId = selectedDeptId,
                                 isBusy = isBusy,
+                                estimateAudienceCount = { deptId, majId, grpId, year ->
+                                    viewModel.estimateAudienceCount(
+                                        AcademicPostScope.DEPARTMENT,
+                                        deptId,
+                                        majId,
+                                        grpId,
+                                        year,
+                                        false
+                                    )
+                                },
+                                initialTaskIdToOpen = pendingTaskIdForScreen,
+                                onConsumedInitialTask = { pendingTaskIdForScreen = null },
                                 onSelectDepartment = viewModel::selectManagementDepartment,
                                 onToggleTaskCompleted = viewModel::toggleTaskCompleted,
                                 onSaveTask = viewModel::saveTask,
@@ -705,25 +948,18 @@ fun MainPortalHost(
                                 postsState = postsState,
                                 selectedManagementDeptId = selectedDeptId,
                                 isBusy = isBusy,
+                                uploadProgress = uploadProgress,
                                 onSelectDepartment = viewModel::selectManagementDepartment,
                                 onSaveRegulation = viewModel::saveRegulation,
                                 onDeleteRegulation = viewModel::deleteRegulation,
                                 onSeedSampleRegulations = viewModel::seedSampleRegulations,
                                 onOpenRegulationPost = { activeDetailPost = it },
+                                onTrackRegulationOpened = viewModel::trackRegulationOpened,
                                 onShowMessage = viewModel::showFeedback
                             )
                             PortalTab.NOTIFICATIONS -> NotificationsScreen(
                                 notificationsState = notificationsState,
-                                onNotificationClick = { notification ->
-                                    viewModel.markNotificationRead(notification.id)
-                                    val target = (postsState as? UiState.Success)?.data
-                                        ?.firstOrNull { it.id == notification.postId }
-                                    if (target != null && (profile.isStaff || target.status == PostStatus.PUBLISHED)) {
-                                        activeDetailPost = target
-                                    } else {
-                                        viewModel.showFeedback("عذرًا، هذا المنشور لم يعد متاحًا حاليًا.")
-                                    }
-                                },
+                                onNotificationClick = handleNotificationClick,
                                 onMarkAllRead = { list -> viewModel.markAllNotificationsRead(list) }
                             )
                             PortalTab.ADMIN -> AdminManagementScreen(
@@ -755,6 +991,7 @@ fun MainPortalHost(
                                 onAddDepartment = viewModel::saveDepartment,
                                 onAddMajor = viewModel::saveMajor,
                                 onAddStudyGroup = viewModel::saveStudyGroup,
+                                onExportCsv = viewModel::exportCsvToUri,
                                 onNavigateToTab = { targetTab ->
                                     if (targetTab == PortalTab.NOTIFICATIONS && !isWideScreen) {
                                         showNotificationsOverlay = true
@@ -774,6 +1011,7 @@ fun MainPortalHost(
                                 isBusy = isBusy,
                                 onToggleNotifications = viewModel::toggleNotificationsEnabled,
                                 onSubmitAffiliationChangeRequest = viewModel::submitAffiliationChangeRequest,
+                                onExportCsv = viewModel::exportCsvToUri,
                                 onSignOut = viewModel::signOut
                             )
                         }

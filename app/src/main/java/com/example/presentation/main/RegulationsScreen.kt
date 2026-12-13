@@ -98,6 +98,7 @@ import com.example.presentation.common.FlutterPillSearchBar
 import com.example.presentation.common.RegulationPdfManager
 import com.example.presentation.common.RegulationPdfViewerDialog
 import com.example.presentation.common.UiState
+import com.example.presentation.common.UploadProgressCard
 import com.example.presentation.onboarding.AcademicDropdownField
 import kotlinx.coroutines.launch
 
@@ -109,6 +110,7 @@ fun RegulationsScreen(
     postsState: UiState<List<AcademicPost>>,
     selectedManagementDeptId: String = "",
     isBusy: Boolean,
+    uploadProgress: UploadProgressState = UploadProgressState(),
     onSelectDepartment: (String) -> Unit = {},
     onSaveRegulation: (
         existingId: String?,
@@ -129,16 +131,19 @@ fun RegulationsScreen(
     onDeleteRegulation: (RegulationDocument) -> Unit,
     onSeedSampleRegulations: () -> Unit,
     onOpenRegulationPost: (AcademicPost) -> Unit,
+    onTrackRegulationOpened: (RegulationDocument, String) -> Unit = { _, _ -> },
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val canViewManagementScope = profile.isStaff || profile.isFacultyMember
     val activeDeptId = remember(profile, selectedManagementDeptId, departments) {
         when {
             profile.isSystemAdmin -> selectedManagementDeptId.ifBlank { profile.departmentId.ifBlank { departments.firstOrNull()?.id.orEmpty() } }
-            profile.isDepartmentHead || profile.isDean -> selectedManagementDeptId.takeIf { it in profile.assignedDepartmentIds }
-                ?: profile.assignedDepartmentIds.firstOrNull().orEmpty()
+            profile.isDepartmentHead || profile.isDean || profile.isFacultyMember ->
+                selectedManagementDeptId.takeIf { it in profile.assignedDepartmentIds }
+                    ?: profile.assignedDepartmentIds.firstOrNull().orEmpty()
             else -> profile.departmentId
         }
     }
@@ -177,11 +182,11 @@ fun RegulationsScreen(
         filteredRegulations.groupBy { it.academicLevel }
     }
 
-    val regulationPosts = remember(postsState, profile) {
+    val regulationPosts = remember(postsState, canViewManagementScope) {
         (postsState as? UiState.Success)?.data
             ?.filter { post ->
                 post.category == PostCategory.REGULATION &&
-                    (profile.isStaff || post.status == PostStatus.PUBLISHED)
+                    (canViewManagementScope || post.status == PostStatus.PUBLISHED)
             }
             .orEmpty()
     }
@@ -200,6 +205,7 @@ fun RegulationsScreen(
             downloadingIds[doc.id] = false
             res.onSuccess { result ->
                 downloadedIds[doc.id] = true
+                onTrackRegulationOpened(doc, "DOWNLOAD_PDF")
                 onShowMessage("تم حفظ ${result.fileName} في ${result.locationLabel}")
             }.onFailure { err ->
                 onShowMessage(err.localizedMessage ?: "تعذر تنزيل ملف PDF.")
@@ -223,7 +229,7 @@ fun RegulationsScreen(
                         totalCount = allRegulations.size,
                         universityCount = allRegulations.count { it.scope == RegulationScope.UNIVERSITY },
                         departmentCount = allRegulations.count { it.scope == RegulationScope.DEPARTMENT },
-                        studentLevel = if (!profile.isStaff) profile.academicYear else null,
+                        studentLevel = if (!canViewManagementScope) profile.academicYear else null,
                         selectedScope = selectedScope,
                         onSelectScope = { selectedScope = it },
                         onJumpToMyLevel = {
@@ -234,8 +240,8 @@ fun RegulationsScreen(
                     )
                 }
 
-                // Staff department switcher when managing multiple departments
-                if (profile.isStaff && departments.size > 1) {
+                // Staff/faculty department switcher when assigned to multiple departments
+                if (canViewManagementScope && departments.size > 1) {
                     val allowedDepts = if (profile.isSystemAdmin) departments
                     else departments.filter { it.id in profile.assignedDepartmentIds }
                     if (allowedDepts.size > 1) {
@@ -383,7 +389,7 @@ fun RegulationsScreen(
                                         RegulationLevelHeader(
                                             level = level,
                                             count = docs.size,
-                                            isCurrentUserLevel = !profile.isStaff && profile.academicYear == level
+                                            isCurrentUserLevel = !canViewManagementScope && profile.academicYear == level
                                         )
                                     }
                                     items(docs, key = { it.id }) { doc ->
@@ -400,7 +406,10 @@ fun RegulationsScreen(
                                             isDownloading = downloadingIds[doc.id] == true,
                                             isDownloaded = downloadedIds[doc.id] == true,
                                             canManage = canManage,
-                                            onViewPdf = { viewerTarget = doc },
+                                            onViewPdf = {
+                                                onTrackRegulationOpened(doc, "VIEW_PDF")
+                                                viewerTarget = doc
+                                            },
                                             onDownloadPdf = { triggerDownload(doc) },
                                             onEdit = {
                                                 editingTarget = doc
@@ -415,8 +424,8 @@ fun RegulationsScreen(
                     }
                 }
 
-                // Staff action button to add a regulation PDF
-                if (profile.isStaff) {
+                // Authorized manager action button to add a regulation PDF
+                if (profile.isSystemAdmin || profile.canManageDepartment(activeDeptId)) {
                     item {
                         OutlinedButton(
                             onClick = {
@@ -453,7 +462,7 @@ fun RegulationsScreen(
                                     post = post,
                                     departments = departments,
                                     majors = emptyList(),
-                                    showStatusChip = profile.isStaff,
+                                    showStatusChip = canViewManagementScope,
                                     onClick = { onOpenRegulationPost(post) }
                                 )
                             }
@@ -483,9 +492,12 @@ fun RegulationsScreen(
             departments = departments,
             defaultDepartmentId = activeDeptId,
             isBusy = isBusy,
+            uploadProgress = uploadProgress,
             onDismiss = {
-                showEditorDialog = false
-                editingTarget = null
+                if (!uploadProgress.isUploading) {
+                    showEditorDialog = false
+                    editingTarget = null
+                }
             },
             onSave = { existingId, title, desc, code, regScope, collegeId, deptId, level, version, fileName, sizeBytes, pdfUrl, highlights ->
                 onSaveRegulation(
@@ -1010,11 +1022,11 @@ private fun RegulationPdfCard(
                         }
                         IconButton(
                             onClick = onDelete,
-                            modifier = Modifier.testTag("reg_delete_${regulation.id}")
+                            modifier = Modifier.testTag("reg_archive_${regulation.id}")
                         ) {
                             Icon(
                                 Icons.Rounded.DeleteOutline,
-                                contentDescription = "حذف اللائحة",
+                                contentDescription = "أرشفة اللائحة",
                                 tint = MaterialTheme.colorScheme.error
                             )
                         }
@@ -1032,6 +1044,7 @@ private fun RegulationEditorDialog(
     departments: List<Department>,
     defaultDepartmentId: String = "",
     isBusy: Boolean,
+    uploadProgress: UploadProgressState = UploadProgressState(),
     onDismiss: () -> Unit,
     onSave: (
         existingId: String?,
@@ -1201,6 +1214,7 @@ private fun RegulationEditorDialog(
                 )
 
                 OutlinedButton(
+                    enabled = !isBusy,
                     onClick = { pdfPicker.launch(arrayOf("application/pdf")) },
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -1212,10 +1226,20 @@ private fun RegulationEditorDialog(
                 OutlinedTextField(
                     value = pdfUrl,
                     onValueChange = { pdfUrl = it },
+                    enabled = !isBusy,
                     label = { Text("رابط PDF خارجي https:// (اختياري)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                if (uploadProgress.isUploading) {
+                    UploadProgressCard(
+                        progress = uploadProgress.progress,
+                        statusLabel = uploadProgress.statusLabel,
+                        completedFiles = uploadProgress.completedFiles,
+                        totalFiles = uploadProgress.totalFiles
+                    )
+                }
             }
         },
         confirmButton = {
@@ -1239,11 +1263,20 @@ private fun RegulationEditorDialog(
                 },
                 enabled = !isBusy
             ) {
-                Text(if (existing == null) "حفظ ونشر" else "تحديث")
+                Text(
+                    when {
+                        uploadProgress.isUploading -> "جارٍ الرفع..."
+                        existing == null -> "حفظ ونشر"
+                        else -> "تحديث"
+                    }
+                )
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("إلغاء") }
+            TextButton(
+                enabled = !uploadProgress.isUploading,
+                onClick = onDismiss
+            ) { Text("إلغاء") }
         }
     )
 }

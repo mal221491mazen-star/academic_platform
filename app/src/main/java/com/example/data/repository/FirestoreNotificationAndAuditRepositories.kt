@@ -76,7 +76,7 @@ class FirestoreNotificationRepository(
             emit(emptyList())
             return@flow
         }
-        val notificationsFlow = db.collection("notifications")
+        val deptFlow = db.collection("notifications")
             .whereEqualTo("departmentId", departmentId)
             .snapshots()
             .map { snapshot ->
@@ -92,10 +92,26 @@ class FirestoreNotificationRepository(
                 }
                 throw unwrapped
             }
+        val universityFlow = db.collection("notifications")
+            .whereEqualTo("audienceKey", com.example.domain.model.AcademicPost.UNIVERSITY_AUDIENCE_KEY)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(
+                    NotificationDto::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+            }
+            .catch { error ->
+                val unwrapped = unwrapFirestoreError(error)
+                if (unwrapped is CancellationException) throw unwrapped
+                emit(emptyList())
+            }
         val readIdsFlow = observeReadNotificationIds(uid)
         emitAll(
-            combine(notificationsFlow, readIdsFlow) { dtos, readIds ->
-                dtos.map { it.toDomain(isRead = it.id in readIds) }
+            combine(deptFlow, universityFlow, readIdsFlow) { deptDtos, uniDtos, readIds ->
+                (deptDtos + uniDtos)
+                    .distinctBy { it.id }
+                    .map { it.toDomain(isRead = it.id in readIds) }
                     .sortedByDescending { it.createdAtMillis }
             }
         )

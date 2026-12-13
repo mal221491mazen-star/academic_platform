@@ -12,7 +12,12 @@ data class UserProfile(
     val groupId: String = "",
     val academicYear: AcademicYear,
     val assignedDepartmentIds: List<String> = emptyList(),
+    val assignedCourseCodes: List<String> = emptyList(),
     val canManageDepartmentHeads: Boolean = false,
+    val canApproveStudents: Boolean = false,
+    val canManageContentAndSchedules: Boolean = false,
+    val delegationExpiresAtMillis: Long = 0L,
+    val statusReason: String = "",
     val rosterBound: Boolean = false,
     val notificationsEnabled: Boolean = true,
     val createdAtMillis: Long = 0L,
@@ -20,6 +25,9 @@ data class UserProfile(
 ) {
     val isApproved: Boolean
         get() = verificationStatus == VerificationStatus.APPROVED
+
+    val isFacultyMember: Boolean
+        get() = role == UserRole.FACULTY_MEMBER && isApproved
 
     val isDepartmentHead: Boolean
         get() = role == UserRole.DEPARTMENT_HEAD && isApproved
@@ -33,21 +41,70 @@ data class UserProfile(
     val isStaff: Boolean
         get() = isSystemAdmin || isDean || isDepartmentHead
 
+    fun hasActiveDelegation(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        delegationExpiresAtMillis == 0L || delegationExpiresAtMillis > nowMillis
+
+    fun hasExpiredDelegation(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        isDean &&
+            (canManageDepartmentHeads || canApproveStudents || canManageContentAndSchedules) &&
+            delegationExpiresAtMillis > 0L &&
+            delegationExpiresAtMillis <= nowMillis
+
     fun canViewDepartment(targetDepartmentId: String): Boolean =
-        isSystemAdmin || ((isDean || isDepartmentHead) && targetDepartmentId in assignedDepartmentIds)
+        isSystemAdmin ||
+            ((isDean || isDepartmentHead || isFacultyMember) && targetDepartmentId in assignedDepartmentIds)
+
+    fun canApproveStudentsIn(
+        targetDepartmentId: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean =
+        isSystemAdmin ||
+            (isDepartmentHead && targetDepartmentId in assignedDepartmentIds) ||
+            (isDean && canApproveStudents && hasActiveDelegation(nowMillis) && targetDepartmentId in assignedDepartmentIds)
+
+    fun canManageDepartmentContentIn(
+        targetDepartmentId: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean =
+        isSystemAdmin ||
+            (isDepartmentHead && targetDepartmentId in assignedDepartmentIds) ||
+            (isDean && canManageContentAndSchedules && hasActiveDelegation(nowMillis) && targetDepartmentId in assignedDepartmentIds)
 
     fun canManageDepartment(targetDepartmentId: String): Boolean =
-        isSystemAdmin || (isDepartmentHead && targetDepartmentId in assignedDepartmentIds)
+        canManageDepartmentContentIn(targetDepartmentId)
 
-    fun canManageDepartmentHeadsIn(targetDepartmentId: String): Boolean =
-        isSystemAdmin || (isDean && canManageDepartmentHeads && targetDepartmentId in assignedDepartmentIds)
+    fun canManageDepartmentHeadsIn(
+        targetDepartmentId: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean =
+        isSystemAdmin ||
+            (isDean && canManageDepartmentHeads && hasActiveDelegation(nowMillis) && targetDepartmentId in assignedDepartmentIds)
+
+    fun canManageCourse(
+        targetDepartmentId: String,
+        courseCode: String?,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (canManageDepartmentContentIn(targetDepartmentId, nowMillis)) return true
+        if (!isFacultyMember || targetDepartmentId !in assignedDepartmentIds) return false
+        val clean = courseCode?.trim().orEmpty()
+        return clean.isNotEmpty() && assignedCourseCodes.any { it.equals(clean, ignoreCase = true) }
+    }
+
+    fun canCreateAnyCourseContent(
+        targetDepartmentId: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean =
+        canManageDepartmentContentIn(targetDepartmentId, nowMillis) ||
+            (isFacultyMember && targetDepartmentId in assignedDepartmentIds && assignedCourseCodes.isNotEmpty())
 
     fun isIdentityLockedForStudentEdit(): Boolean =
-        !isStaff && (rosterBound || isApproved)
+        !isStaff && !isFacultyMember && (rosterBound || isApproved)
 
     fun studentAudienceKeys(): List<String> {
         if (departmentId.isBlank()) return emptyList()
         val keys = linkedSetOf(
+            "UNIVERSITY",
             "dept:$departmentId",
             "dept:$departmentId|year:${academicYear.name}"
         )

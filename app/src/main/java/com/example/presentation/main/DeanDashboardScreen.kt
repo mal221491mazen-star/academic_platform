@@ -1,6 +1,10 @@
 package com.example.presentation.main
 
+import android.content.Context
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +28,7 @@ import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.Badge
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Campaign
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Shield
@@ -46,6 +51,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -80,9 +86,16 @@ fun DeanDashboardScreen(
     notificationDispatchesState: UiState<List<NotificationDispatchLog>>,
     onSelectDepartment: (String) -> Unit,
     onOpenRoleDialog: (UserProfile) -> Unit,
+    onExportCsv: (Context, Uri) -> Unit = { _, _ -> },
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
+    val context = LocalContext.current
+    val csvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) onExportCsv(context, uri)
+    }
 
     val visibleDepartments = remember(departments, profile) {
         if (profile.isSystemAdmin) departments
@@ -104,9 +117,9 @@ fun DeanDashboardScreen(
     val dispatches = (notificationDispatchesState as? UiState.Success)?.data.orEmpty()
         .filter { activeDeptId.isBlank() || it.departmentId == activeDeptId }
 
-    val deptHeads = remember(users, activeDeptId) {
+    val deptStaff = remember(users, activeDeptId) {
         users.filter {
-            it.role == UserRole.DEPARTMENT_HEAD &&
+            (it.role == UserRole.DEPARTMENT_HEAD || it.role == UserRole.FACULTY_MEMBER) &&
                 (activeDeptId.isBlank() || activeDeptId in it.assignedDepartmentIds || it.departmentId == activeDeptId)
         }
     }
@@ -114,6 +127,8 @@ fun DeanDashboardScreen(
     val pendingStudents = users.count { it.role == UserRole.STUDENT && it.verificationStatus == VerificationStatus.PENDING }
     val pendingChangeRequests = requests.count { it.status == AffiliationRequestStatus.PENDING }
     val canManageHeads = activeDeptId.isNotBlank() && profile.canManageDepartmentHeadsIn(activeDeptId)
+    val canApproveStudents = activeDeptId.isNotBlank() && profile.canApproveStudentsIn(activeDeptId)
+    val canManageContent = activeDeptId.isNotBlank() && profile.canManageDepartmentContentIn(activeDeptId)
 
     Scaffold(
         topBar = {
@@ -122,6 +137,14 @@ fun DeanDashboardScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("dean_dashboard_back")) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "رجوع")
+                    }
+                },
+                actions = {
+                    IconButton(
+                        onClick = { csvLauncher.launch("dean_report_${activeDeptId.ifBlank { "all" }}.csv") },
+                        modifier = Modifier.testTag("dean_export_csv_button")
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = "تصدير CSV")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -185,17 +208,35 @@ fun DeanDashboardScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(Icons.Rounded.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Column {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                val activeDelegations = buildList {
+                                    if (canManageHeads) add("إدارة الرؤساء وأعضاء التدريس")
+                                    if (canApproveStudents) add("اعتماد الطلاب")
+                                    if (canManageContent) add("المحتوى والجداول")
+                                }
                                 Text(
-                                    text = if (canManageHeads) {
-                                        "نطاق الصلاحية: إشراف كامل + تفويض اعتماد رؤساء الأقسام في ${activeDept?.nameAr ?: "الأقسام المسندة"}"
+                                    text = if (profile.isSystemAdmin) {
+                                        "نطاق الصلاحية: إشراف كامل لمسؤول النظام على ${activeDept?.nameAr ?: "جميع الأقسام"}"
+                                    } else if (activeDelegations.isNotEmpty()) {
+                                        "التفويضات الفعّالة: ${activeDelegations.joinToString(" • ")}"
                                     } else {
-                                        "نطاق الصلاحية: إشراف واطّلاع على تقارير وجداول ومنشورات ${activeDept?.nameAr ?: "الأقسام المسندة"}"
+                                        "نطاق الصلاحية: إشراف واطّلاع فقط على تقارير وجداول ومنشورات ${activeDept?.nameAr ?: "الأقسام المسندة"}"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
+                                if (profile.isDean && profile.delegationExpiresAtMillis > 0L) {
+                                    Text(
+                                        text = if (profile.hasExpiredDelegation()) {
+                                            "انتهت صلاحية التفويضات بتاريخ: ${ArabicDateTimeFormatter.formatDateTime(profile.delegationExpiresAtMillis)}"
+                                        } else {
+                                            "صلاحية التفويض سارية حتى: ${ArabicDateTimeFormatter.formatDateTime(profile.delegationExpiresAtMillis)}"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (profile.hasExpiredDelegation()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
                         }
                     }
@@ -231,13 +272,13 @@ fun DeanDashboardScreen(
 
                 item {
                     Text(
-                        text = "رؤساء ومسؤولو القسم (${deptHeads.size})",
+                        text = "الكادر الأكاديمي بالقسم (${deptStaff.size})",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                 }
 
-                if (deptHeads.isEmpty()) {
+                if (deptStaff.isEmpty()) {
                     item {
                         Card(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -245,7 +286,7 @@ fun DeanDashboardScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "لا يوجد رئيس قسم معيّن حاليًا لهذا القسم.",
+                                text = "لا يوجد رئيس قسم أو عضو هيئة تدريس معيّن حاليًا لهذا القسم.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(14.dp)
@@ -253,7 +294,7 @@ fun DeanDashboardScreen(
                         }
                     }
                 } else {
-                    items(deptHeads, key = { it.uid }) { head ->
+                    items(deptStaff, key = { it.uid }) { head ->
                         Card(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                             shape = RoundedCornerShape(14.dp),
@@ -265,9 +306,13 @@ fun DeanDashboardScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(head.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                    Text("${head.displayName} (${head.role.arabicLabel})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                     Text(
-                                        text = "الأقسام: ${head.assignedDepartmentIds.joinToString("، ")}",
+                                        text = if (head.role == UserRole.FACULTY_MEMBER && head.assignedCourseCodes.isNotEmpty()) {
+                                            "المقررات: ${head.assignedCourseCodes.joinToString("، ")}"
+                                        } else {
+                                            "الأقسام: ${head.assignedDepartmentIds.joinToString("، ")}"
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

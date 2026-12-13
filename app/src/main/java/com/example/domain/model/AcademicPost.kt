@@ -27,11 +27,16 @@ data class AcademicPost(
     val groupId: String = "",
     val academicYear: AcademicYear,
     val audienceKey: String,
+    val scope: AcademicPostScope = AcademicPostScope.DEPARTMENT,
+    val courseCode: String = "",
+    val isSharedCourse: Boolean = false,
     val dueAtMillis: Long? = null,
     val courseName: String? = null,
     val taskInstructions: String? = null,
     val attachments: List<PostAttachment> = emptyList(),
     val notifyAudience: Boolean = true,
+    val pinned: Boolean = false,
+    val announcementType: AnnouncementType = AnnouncementType.GENERAL_NEWS,
     val createdByUid: String,
     val createdByName: String,
     val updatedByUid: String,
@@ -40,6 +45,7 @@ data class AcademicPost(
     val updatedAtMillis: Long = 0L
 ) {
     companion object {
+        const val UNIVERSITY_AUDIENCE_KEY = "UNIVERSITY"
         const val MAX_ATTACHMENT_SIZE_BYTES = 10L * 1024L * 1024L // 10 MB
         const val MAX_ATTACHMENTS = 5
         val ALLOWED_MIME_TYPES = setOf(
@@ -58,8 +64,12 @@ data class AcademicPost(
             departmentId: String,
             majorId: String,
             academicYear: AcademicYear,
-            groupId: String = ""
+            groupId: String = "",
+            scope: AcademicPostScope = AcademicPostScope.DEPARTMENT
         ): String {
+            if (scope == AcademicPostScope.UNIVERSITY) {
+                return UNIVERSITY_AUDIENCE_KEY
+            }
             val sb = StringBuilder("dept:$departmentId")
             if (majorId.isNotBlank()) {
                 sb.append("|major:$majorId")
