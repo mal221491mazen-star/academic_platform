@@ -3,8 +3,49 @@
     <string name="platform_subtitle">منصة الخدمات الأكاديمية للقسم</string>
     <string name="sign_in_google">تسجيل الدخول بحساب Google</string>
     <string name="sign_out">تسجيل الخروج</string>
+    <string name="action_cancel">إلغاء</string>
+
+    <!-- Notification channels -->
     <string name="notification_channel_name">تنبيهات القسم الأكاديمية</string>
     <string name="notification_channel_desc">إشعارات الإعلانات والجداول والمهام الجديدة الموجهة لمجموعتك الأكاديمية</string>
     <string name="task_reminder_channel_name">تذكيرات مواعيد المهام</string>
     <string name="task_reminder_channel_desc">إشعارات محلية قبل 24 ساعة من موعد تسليم المهام الأكاديمية</string>
+
+    <!-- Portal tab titles -->
+    <string name="title_tab_feed">إعلانات القسم</string>
+    <string name="title_tab_schedule">جدول المحاضرات</string>
+    <string name="title_tab_tasks">المهام والواجبات</string>
+    <string name="title_tab_regulations">اللوائح الأكاديمية</string>
+    <string name="title_tab_notifications">التنبيهات</string>
+    <string name="title_tab_admin">إدارة القسم</string>
+    <string name="title_tab_admin_dean">إشراف الكلية والأقسام</string>
+    <string name="title_tab_profile">الملف الأكاديمي</string>
+
+    <!-- Offline connectivity banner -->
+    <string name="offline_banner_icon_cd">لا يوجد اتصال بالإنترنت</string>
+    <string name="offline_banner_message">أنت غير متصل بالإنترنت حاليًا — يتم عرض آخر البيانات المخزنة محليًا</string>
+
+    <!-- Task cloud attachments -->
+    <string name="task_attachments_title">المرفقات (%1$d)</string>
+    <string name="task_attachments_helper">يمكنك إرفاق ملفات PDF أو صور أو Word أو Excel أو ملفات نصية (بحد أقصى 5 ملفات، 10 م.ب للملف).</string>
+    <string name="task_attach_file_button">إرفاق ملف من الجهاز</string>
+    <string name="task_attachment_pending_upload">سيُرفع عند الحفظ</string>
+    <string name="task_attachment_cloud_ready">مرفق سحابي</string>
+    <string name="task_attachment_open_cd">فتح المرفق</string>
+    <string name="task_attachment_remove_cd">إزالة المرفق</string>
+    <string name="task_attachment_limit_error">تم الوصول إلى الحد الأقصى للمرفقات (%1$d).</string>
+    <string name="task_attachment_type_error">نوع الملف غير مسموح به. الأنواع المعتمدة: PDF، صور، Word، Excel، نصوص.</string>
+    <string name="task_attachment_size_error">حجم الملف يتجاوز 10 ميجابايت المسموح بها.</string>
+    <string name="task_attachment_download_error">تعذر تنزيل المرفق من التخزين السحابي.</string>
+    <string name="task_attachment_invalid_link">لا يوجد رابط تنزيل صالح لهذا المرفق.</string>
+
+    <!-- Optional admin sample data seeding -->
+    <string name="admin_seed_sample_title">بيانات العرض النموذجية (اختياري)</string>
+    <string name="admin_seed_sample_desc">يبدأ النظام الآن بدون تعبئة تلقائية للبيانات التجريبية. يمكنك إضافة جداول وإعلانات ولوائح ومهام نموذجية عند الحاجة للتجربة فقط.</string>
+    <string name="admin_seed_sample_button">تهيئة بيانات نموذجية (اختياري)</string>
+    <string name="admin_seed_sample_dialog_title">تأكيد إضافة بيانات نموذجية</string>
+    <string name="admin_seed_sample_dialog_body">سيتم إضافة أمثلة نموذجية للأقسام الفارغة فقط (جدول، إعلانات، لوائح، ومهام) دون استبدال أي بيانات فعلية موجودة.</string>
+    <string name="admin_seed_sample_confirm">إضافة الأمثلة</string>
+    <string name="admin_seed_sample_success">تمت تهيئة البيانات النموذجية للأقسام الفارغة بنجاح</string>
+    <string name="admin_seed_sample_error">تعذر تهيئة البيانات النموذجية</string>
 </resources>

@@ -211,6 +211,29 @@ service cloud.firestore {
       );
     }
 
+    function canManageScheduleException(deptId, oldCourseCode, newCourseCode) {
+      let t = request.auth.token;
+      let p = staffRoleDocPath();
+      let d = get(p).data;
+      let notExpiredT = !('delegationExpiresAtMillis' in t) || t.delegationExpiresAtMillis == 0 || request.time.toMillis() < t.delegationExpiresAtMillis;
+      let notExpiredD = !('delegationExpiresAt' in d) || d.delegationExpiresAt == null || (d.delegationExpiresAt is timestamp && request.time < d.delegationExpiresAt);
+      return isSignedIn() && isValidId(deptId) && (
+        isSystemAdmin() ||
+        ('role' in t && 'assignedDepartmentIds' in t && t.assignedDepartmentIds is list && (deptId in t.assignedDepartmentIds) && (
+          t.role == 'DEPARTMENT_HEAD' ||
+          (t.role == 'DEAN' && 'canManageContentAndSchedules' in t && t.canManageContentAndSchedules == true && notExpiredT) ||
+          (t.role == 'FACULTY_MEMBER' && 'assignedCourseCodes' in t && t.assignedCourseCodes is list &&
+           oldCourseCode in t.assignedCourseCodes && newCourseCode in t.assignedCourseCodes)
+        )) ||
+        (exists(p) && d.active == true && (deptId in d.assignedDepartmentIds) && (
+          d.role == 'DEPARTMENT_HEAD' ||
+          (d.role == 'DEAN' && 'canManageContentAndSchedules' in d && d.canManageContentAndSchedules == true && notExpiredD) ||
+          (d.role == 'FACULTY_MEMBER' && 'assignedCourseCodes' in d && d.assignedCourseCodes is list &&
+           oldCourseCode in d.assignedCourseCodes && newCourseCode in d.assignedCourseCodes)
+        ))
+      );
+    }
+
     function canViewDept(deptId) {
       let t = request.auth.token;
       let p = staffRoleDocPath();
@@ -336,8 +359,16 @@ service cloud.firestore {
       return p in ['HIGH', 'MEDIUM', 'LOW'];
     }
 
+    function isValidScheduleChangeType(t) {
+      return t in ['MAKEUP_LECTURE', 'TIME_CHANGE', 'ROOM_CHANGE', 'CANCELLATION'];
+    }
+
+    function isValidScheduleChangeStatus(s) {
+      return s in ['DRAFT', 'PUBLISHED', 'CANCELLED', 'COMPLETED'];
+    }
+
     function isValidAuditTargetType(t) {
-      return t in ['POST', 'USER', 'SCHEDULE', 'REGULATION', 'TASK', 'DEPARTMENT', 'MAJOR', 'GROUP', 'ROSTER', 'NOTIFICATION', 'SYSTEM'];
+      return t in ['POST', 'USER', 'SCHEDULE', 'SCHEDULE_EXCEPTION', 'REGULATION', 'TASK', 'DEPARTMENT', 'MAJOR', 'GROUP', 'ROSTER', 'NOTIFICATION', 'SYSTEM'];
     }
 
     function isValidUrlOrRef(ref) {
@@ -374,6 +405,7 @@ service cloud.firestore {
              data.code is string && data.code.size() >= 1 && data.code.size() <= 20 &&
              data.active is bool &&
              data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000 &&
+             (!('requireScheduleChangeReason' in data) || data.requireScheduleChangeReason is bool) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -563,6 +595,43 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidScheduleException(data) {
+      return isValidId(data.collegeId) &&
+             isValidId(data.departmentId) &&
+             data.majorId is string && data.majorId.size() <= 128 &&
+             data.groupId is string && data.groupId.size() <= 128 &&
+             isValidAcademicYear(data.academicYear) &&
+             data.audienceKey == expectedAudienceKey(data.departmentId, data.majorId, data.groupId, data.academicYear) &&
+             isOptionalId(data.linkedScheduleId) &&
+             data.courseCode is string && data.courseCode.size() >= 1 && data.courseCode.size() <= 30 &&
+             data.courseName is string && data.courseName.size() >= 2 && data.courseName.size() <= 150 &&
+             data.instructorName is string && data.instructorName.size() <= 120 &&
+             isValidScheduleChangeType(data.changeType) &&
+             isValidScheduleChangeStatus(data.status) &&
+             data.deliveryMode in ['IN_PERSON', 'ONLINE'] &&
+             data.onlineMeetingUrl is string && data.onlineMeetingUrl.size() <= 500 &&
+             (data.onlineMeetingUrl == '' || data.onlineMeetingUrl.matches('^https?://.{4,490}$')) &&
+             data.makeupRelation in ['ADDITIONAL', 'REPLACEMENT'] &&
+             data.eventDateMillis is int && data.eventDateMillis >= 0 &&
+             data.eventDateLabel is string && data.eventDateLabel.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+             isValidWeekday(data.dayOfWeek) &&
+             data.originalTimeRange is string && data.originalTimeRange.size() <= 60 &&
+             data.originalRoom is string && data.originalRoom.size() <= 80 &&
+             data.newStartTime is string && data.newStartTime.size() <= 20 &&
+             data.newEndTime is string && data.newEndTime.size() <= 20 &&
+             data.newRoom is string && data.newRoom.size() <= 80 &&
+             (!(data.changeType in ['MAKEUP_LECTURE', 'TIME_CHANGE']) || (data.newStartTime.size() >= 3 && data.newEndTime.size() >= 3)) &&
+             (!(data.changeType in ['MAKEUP_LECTURE', 'ROOM_CHANGE']) || (data.deliveryMode == 'ONLINE' ? data.onlineMeetingUrl.size() >= 10 : data.newRoom.size() >= 1)) &&
+             isValidSessionType(data.sessionType) &&
+             data.reason is string && data.reason.size() <= 500 &&
+             data.notifyAudience is bool &&
+             isValidId(data.createdByUid) &&
+             data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100 &&
+             isValidId(data.updatedByUid) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     function isValidRegulation(data) {
       return data.title is string && data.title.size() >= 3 && data.title.size() <= 180 &&
              data.description is string && data.description.size() >= 5 && data.description.size() <= 600 &&
@@ -607,6 +676,7 @@ service cloud.firestore {
              data.points is int && data.points >= 0 && data.points <= 1000 &&
              data.instructorName is string && data.instructorName.size() <= 120 &&
              data.submissionMethod is string && data.submissionMethod.size() <= 200 &&
+             (!('attachments' in data) || isValidPostAttachments(data.attachments)) &&
              data.active is bool &&
              isValidId(data.createdByUid) &&
              data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 100 &&
@@ -722,15 +792,15 @@ service cloud.firestore {
         (isDean && (
           (('canManageDepartmentHeads' in d && d.canManageDepartmentHeads == true) && data.targetType in ['USER', 'DEPARTMENT']) ||
           (('canApproveStudents' in d && d.canApproveStudents == true) && data.targetType == 'USER') ||
-          (('canManageContentAndSchedules' in d && d.canManageContentAndSchedules == true) && data.targetType in ['POST', 'SCHEDULE', 'REGULATION', 'TASK', 'MAJOR', 'GROUP', 'ROSTER', 'NOTIFICATION'])
+          (('canManageContentAndSchedules' in d && d.canManageContentAndSchedules == true) && data.targetType in ['POST', 'SCHEDULE', 'SCHEDULE_EXCEPTION', 'REGULATION', 'TASK', 'MAJOR', 'GROUP', 'ROSTER', 'NOTIFICATION'])
         )) ||
         (isHead &&
-         data.targetType in ['POST', 'USER', 'SCHEDULE', 'REGULATION', 'TASK', 'MAJOR', 'GROUP', 'ROSTER', 'NOTIFICATION'] &&
+         data.targetType in ['POST', 'USER', 'SCHEDULE', 'SCHEDULE_EXCEPTION', 'REGULATION', 'TASK', 'MAJOR', 'GROUP', 'ROSTER', 'NOTIFICATION'] &&
          (data.targetType != 'USER' ||
           (exists(/databases/$(database)/documents/users/$(data.targetId)) &&
            (get(/databases/$(database)/documents/users/$(data.targetId)).data.departmentId == deptId ||
             data.action.matches('^ROLE_.*'))))) ||
-        (isFaculty && data.targetType in ['POST', 'TASK', 'NOTIFICATION', 'REGULATION'])
+        (isFaculty && data.targetType in ['POST', 'TASK', 'NOTIFICATION', 'REGULATION', 'SCHEDULE_EXCEPTION'])
       );
     }
 
@@ -805,11 +875,15 @@ service cloud.firestore {
       allow list: if isSignedIn() && (resource.data.active == true || isApprovedStaffAny());
       allow create: if isSystemAdmin() && isValidId(departmentId) &&
                        incoming().keys().hasAll(['collegeId', 'nameAr', 'code', 'active', 'sortOrder', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['collegeId', 'nameAr', 'nameEn', 'code', 'active', 'sortOrder', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['collegeId', 'nameAr', 'nameEn', 'code', 'active', 'sortOrder', 'requireScheduleChangeReason', 'createdAt', 'updatedAt']) &&
                        isValidDepartment(incoming());
-      allow update: if isSystemAdmin() && isValidId(departmentId) &&
+      allow update: if isSignedIn() && isValidId(departmentId) &&
                        incoming().createdAt == existing().createdAt &&
-                       isValidDepartment(incoming());
+                       isValidDepartment(incoming()) && (
+                         isSystemAdmin() ||
+                         (canManageDeptContent(departmentId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['requireScheduleChangeReason', 'updatedAt']))
+                       );
       allow delete: if isSystemAdmin() && isValidId(departmentId);
     }
 
@@ -1290,6 +1364,14 @@ service cloud.firestore {
                           get(/databases/$(database)/documents/tasks/$(incoming().postId)).data.audienceKey == incoming().audienceKey && (
                             canManageDeptContent(incoming().departmentId) ||
                             isFacultyForCourse(incoming().departmentId, get(/databases/$(database)/documents/tasks/$(incoming().postId)).data.courseCode)
+                          )) ||
+                         (incoming().category == 'SCHEDULE' &&
+                          exists(/databases/$(database)/documents/schedule_exceptions/$(incoming().postId)) &&
+                          get(/databases/$(database)/documents/schedule_exceptions/$(incoming().postId)).data.status in ['PUBLISHED', 'CANCELLED'] &&
+                          get(/databases/$(database)/documents/schedule_exceptions/$(incoming().postId)).data.departmentId == incoming().departmentId &&
+                          get(/databases/$(database)/documents/schedule_exceptions/$(incoming().postId)).data.audienceKey == incoming().audienceKey && (
+                            canManageDeptContent(incoming().departmentId) ||
+                            isFacultyForCourse(incoming().departmentId, get(/databases/$(database)/documents/schedule_exceptions/$(incoming().postId)).data.courseCode)
                           ))
                        );
 
@@ -1411,7 +1493,7 @@ service cloud.firestore {
 
       allow create: if isSignedIn() && isValidId(taskId) &&
                        incoming().keys().hasAll(['title', 'description', 'courseCode', 'courseName', 'taskType', 'priority', 'collegeId', 'departmentId', 'majorId', 'academicYear', 'audienceKey', 'dueAtMillis', 'points', 'instructorName', 'submissionMethod', 'active', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['title', 'description', 'courseCode', 'courseName', 'taskType', 'priority', 'collegeId', 'departmentId', 'majorId', 'groupId', 'academicYear', 'audienceKey', 'dueAtMillis', 'points', 'instructorName', 'submissionMethod', 'active', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['title', 'description', 'courseCode', 'courseName', 'taskType', 'priority', 'collegeId', 'departmentId', 'majorId', 'groupId', 'academicYear', 'audienceKey', 'dueAtMillis', 'points', 'instructorName', 'submissionMethod', 'attachments', 'active', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt']) &&
                        isValidAcademicTask(incoming()) &&
                        incoming().createdByUid == request.auth.uid &&
                        (canManageDeptContent(incoming().departmentId) ||
@@ -1427,7 +1509,47 @@ service cloud.firestore {
                          (isFacultyForCourse(existing().departmentId, existing().courseCode) &&
                           isFacultyForCourse(existing().departmentId, incoming().courseCode))
                        ) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'courseCode', 'courseName', 'taskType', 'priority', 'majorId', 'groupId', 'academicYear', 'audienceKey', 'dueAtMillis', 'points', 'instructorName', 'submissionMethod', 'active', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'courseCode', 'courseName', 'taskType', 'priority', 'majorId', 'groupId', 'academicYear', 'audienceKey', 'dueAtMillis', 'points', 'instructorName', 'submissionMethod', 'attachments', 'active', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    match /schedule_exceptions/{exceptionId} {
+      allow get: if isSignedIn() && isValidId(exceptionId) && (
+        canViewDept(existing().departmentId) ||
+        isFacultyForDept(existing().departmentId) ||
+        (existing().status == 'PUBLISHED' &&
+         isApprovedMember() &&
+         existing().audienceKey in studentAudienceKeys())
+      );
+
+      allow list: if isSignedIn() && (
+        canViewDept(resource.data.departmentId) ||
+        isFacultyForDept(resource.data.departmentId) ||
+        (resource.data.status == 'PUBLISHED' &&
+         isApprovedMember() &&
+         resource.data.audienceKey in studentAudienceKeys())
+      );
+
+      allow create: if isSignedIn() && isValidId(exceptionId) &&
+                       canManageScheduleException(incoming().departmentId, incoming().courseCode, incoming().courseCode) &&
+                       incoming().keys().hasAll(['collegeId', 'departmentId', 'majorId', 'groupId', 'academicYear', 'audienceKey', 'linkedScheduleId', 'courseCode', 'courseName', 'instructorName', 'changeType', 'status', 'deliveryMode', 'onlineMeetingUrl', 'makeupRelation', 'eventDateMillis', 'eventDateLabel', 'dayOfWeek', 'originalTimeRange', 'originalRoom', 'newStartTime', 'newEndTime', 'newRoom', 'sessionType', 'reason', 'notifyAudience', 'createdByUid', 'createdByName', 'updatedByUid', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['collegeId', 'departmentId', 'majorId', 'groupId', 'academicYear', 'audienceKey', 'linkedScheduleId', 'courseCode', 'courseName', 'instructorName', 'changeType', 'status', 'deliveryMode', 'onlineMeetingUrl', 'makeupRelation', 'eventDateMillis', 'eventDateLabel', 'dayOfWeek', 'originalTimeRange', 'originalRoom', 'newStartTime', 'newEndTime', 'newRoom', 'sessionType', 'reason', 'notifyAudience', 'createdByUid', 'createdByName', 'updatedByUid', 'createdAt', 'updatedAt']) &&
+                       incoming().status in ['DRAFT', 'PUBLISHED'] &&
+                       incoming().createdByUid == request.auth.uid &&
+                       incoming().updatedByUid == request.auth.uid &&
+                       isValidScheduleException(incoming());
+
+      allow update: if isSignedIn() && isValidId(exceptionId) &&
+                       canManageScheduleException(existing().departmentId, existing().courseCode, incoming().courseCode) &&
+                       incoming().collegeId == existing().collegeId &&
+                       incoming().departmentId == existing().departmentId &&
+                       incoming().createdByUid == existing().createdByUid &&
+                       incoming().createdByName == existing().createdByName &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedByUid == request.auth.uid &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['majorId', 'groupId', 'academicYear', 'audienceKey', 'linkedScheduleId', 'courseCode', 'courseName', 'instructorName', 'changeType', 'status', 'deliveryMode', 'onlineMeetingUrl', 'makeupRelation', 'eventDateMillis', 'eventDateLabel', 'dayOfWeek', 'originalTimeRange', 'originalRoom', 'newStartTime', 'newEndTime', 'newRoom', 'sessionType', 'reason', 'notifyAudience', 'updatedByUid', 'updatedAt']) &&
+                       isValidScheduleException(incoming());
 
       allow delete: if false;
     }

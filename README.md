@@ -1,6 +1,6 @@
 # منصة الخدمات الأكاديمية للقسم والكلية (Academic Department Platform)
 
-منصة أندرويد متكاملة لإدارة الشؤون الأكاديمية على مستوى الجامعة والكلية والقسم والتخصص والمجموعة الدراسية، مبنية بلغة **Kotlin** وواجهة **Jetpack Compose (Material 3)** مع دعم كامل للغة العربية (**RTL**) ومعمارية **MVVM / Clean Architecture** متصلة بـ **Firebase (Auth, Cloud Firestore, Cloud Storage, Cloud Functions)**.
+منصة أندرويد متكاملة لإدارة الشؤون الأكاديمية على مستوى الجامعة والكلية والقسم والتخصص والمجموعة الدراسية، مبنية بلغة **Kotlin** وواجهة **Jetpack Compose (Material 3)** مع دعم كامل للغة العربية (**RTL**) ومعمارية **MVC + Feature-Driven Architecture** متصلة بـ **Firebase (Auth, Cloud Firestore, Cloud Storage, App Check, Cloud Functions)**.
 
 ---
 
@@ -15,31 +15,31 @@
 │       │   ├── AndroidManifest.xml          # الصلاحيات وإعداد التطبيق والأيقونة التكيفية
 │       │   ├── res/                         # النصوص العربية، الثيمات، الأيقونة التكيفية، والرسوميات
 │       │   └── java/com/example/
-│       │       ├── MainActivity.kt          # نقطة الدخول والتحقق من الجلسة وتوجيه بوابة الطالب/الطاقم
-│       │       ├── di/
-│       │       │   └── AppContainer.kt      # حاوية الاعتماديات وربط FirebaseFirestore بقاعدة البيانات المسماة
-│       │       ├── domain/
-│       │       │   ├── model/               # الكيانات: College, Department, Major, StudyGroup, UserProfile, StudentRosterEntry,
-│       │       │   │                        # CourseScheduleEntry, AcademicPost, AcademicTask, RegulationDocument,
-│       │       │   │                        # ImportBatchRecord, AffiliationChangeRequest, NotificationDispatchLog, AuditLogEntry
-│       │       │   ├── importer/            # محلل Excel/CSV: SpreadsheetParser, StudentRosterImportAnalyzer,
-│       │       │   │                        # ScheduleImportAnalyzer, ImportSecurityHasher (SHA-256)
-│       │       │   ├── repository/          # واجهات المستودعات وعقود النتائج (Repositories.kt)
-│       │       │   └── usecase/             # حالات الاستخدام: UseCases.kt, ImportAndBindingUseCases.kt
-│       │       ├── data/
-│       │       │   ├── remote/dto/          # كائنات التحويل DTOs (AcademicDtos.kt, RosterAndImportDtos.kt)
-│       │       │   ├── repository/          # مستودعات Firestore وFirebase Auth التسعة
-│       │       │   └── util/                # أدوات التذكير المحلي للمهام ومعالجة أخطاء Firestore
-│       │       ├── presentation/
-│       │       │   ├── auth/                # شاشة تسجيل الدخول بحساب Google (Credential Manager)
-│       │       │   ├── common/              # UiState ومكوّن قراءة ملفات Excel من الذاكرة (SpreadsheetUriReader.kt)
-│       │       │   ├── onboarding/          # OnboardingViewModel, EnrollmentOnboardingScreen, VerificationPendingScreen
-│       │       │   └── main/                # MainPortalViewModel, MainPortalScaffold, DeanDashboardScreen,
-│       │       │                            # AdminManagementScreen, AdminGovernanceDialogs, StudentImportScreen,
-│       │       │                            # ScheduleImportScreen, AnnouncementFeedScreen, ScheduleScreen,
-│       │       │                            # RegulationsScreen, TasksScreen, TaskDialogs, PostDetailAndEditorScreens,
-│       │       │                            # NotificationsAndProfileScreens
-│       │       └── ui/theme/                # نظام الألوان والخطوط والأشكال (Material 3)
+│       │       ├── MainActivity.kt          # نقطة الدخول وتهيئة App Check والتحقق من الجلسة وتوجيه بوابة الطالب/الطاقم
+│       │       ├── AppContainer.kt          # حاوية الاعتماديات وربط FirebaseFirestore بقاعدة البيانات المسماة ونماذج الميزات
+│       │       ├── core/                    # نواة مشتركة معزولة (صفر استيرادات من features/):
+│       │       │   ├── mvc/                 # MvcController وrememberMvcController وUiState
+│       │       │   ├── model/               # الكيانات المشتركة: AcademicEnums, AcademicPost, UserProfile, Catalog, Roster
+│       │       │   ├── config/              # AppCheckConfig, FirestoreErrorHandler, BootstrapConstants
+│       │       │   ├── storage/             # CloudStorageModel وStoragePathResolver (رفع اللوائح والمرفقات)
+│       │       │   ├── notifications/       # AcademicNotificationHelper, TaskReminderReceiver, NotificationDispatcher
+│       │       │   ├── spreadsheet/         # SpreadsheetParser, SpreadsheetUriReader, ImportSecurityHasher, AcademicLookupHelper
+│       │       │   ├── catalog/             # CatalogModel وDefaultAcademicCatalog
+│       │       │   ├── identity/            # UserProfileModel
+│       │       │   ├── roster/              # RosterModel
+│       │       │   ├── audit/               # AuditModel
+│       │       │   └── ui/                  # PortalTab, DesignComponents, AcademicPostCard, AcademicDropdownField, theme/
+│       │       └── features/                # 10 ميزات مستقلة بنمط model / controller / view:
+│       │           ├── auth/                # تسجيل الدخول عبر Google (Credential Manager)
+│       │           ├── onboarding/          # تقديم الانتساب والتفعيل الثنائي وشاشة انتظار الاعتماد
+│       │           ├── portal/              # MainPortalScaffold, PortalController, GovernanceReportExporter
+│       │           ├── announcements/       # الإعلانات والأخبار وتفاصيل المنشور والمحرر والمرفقات السحابية
+│       │           ├── schedule/            # الجدول الأسبوعي، استيراد Excel، والمحاضرات التعويضية (schedule_exceptions)
+│       │           ├── tasks/               # المهام والواجبات والتذكير المحلي قبل 24 ساعة
+│       │           ├── regulations/         # اللوائح الأكاديمية وعارض/رافع PDF السحابي
+│       │           ├── notifications/       # التنبيهات الموجهة وسجل الإرسال
+│       │           ├── governance/          # لوحة الإدارة والعميد واستيراد الطلاب وسياسات GovernancePolicy
+│       │           └── profile/             # الملف الأكاديمي وطلبات تعديل الانتساب وتصدير CSV
 │       └── test/java/com/example/
 │           ├── AcademicImportAndRbacTest.kt # اختبارات الوحدة لتحليل XLSX/CSV وكشف التعارضات وصلاحيات العميد والجمهور
 │           ├── ExampleRobolectricTest.kt    # اختبار موارد أندرويد بـ Robolectric
@@ -74,7 +74,7 @@
    - تحليل مسبق (`StudentRosterImportAnalyzer`) يعرض المعاينة والفروقات (`جديد`، `تحديث مقترح`، `مطابق`، `تعارض مع حساب مرتبط`، `مكرر داخل الملف`، `خطأ في الصف`)، ويمنع الاستيراد لقسم غير مخول، ويدعم إعادة التشغيل دون تكرار اعتمادًا على `studentNumber`.
    - إصدار رموز تفعيل مشفرة بـ `SHA-256` في `student_activation_index` وتسجيل الدفعة في `import_batches` وعملية التدقيق في `audit_logs`.
 
-4. **التعرف على الطالب والتحقق الثنائي (`ClaimStudentRosterUseCase`)**:
+4. **التعرف على الطالب والتحقق الثنائي (`OnboardingModel.claimStudentRoster`)**:
    - مطابقة `studentNumber` مع كشف القسم عبر عامل ثانٍ إلزامي: **البريد الجامعي الموثق في Google (`EMAIL_MATCH`)** أو **رمز التفعيل لمرة واحدة (`ACTIVATION_CODE`)**، وإلا تتحول الحالة لمراجعة يدوية واضحة (`PendingManualReview`) أو حظر عند التضارب (`ConflictBlocked`).
    - قفل الانتساب والرقم الجامعي للعرض فقط بعد التوثيق (`rosterBound == true` أو `APPROVED`)، مع توفير نموذج رسمي في الملف الشخصي لرفع طلب تعديل (`affiliation_change_requests`).
 

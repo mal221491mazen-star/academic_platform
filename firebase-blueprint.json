@@ -272,6 +272,7 @@
         "code": { "type": "string" },
         "active": { "type": "boolean" },
         "sortOrder": { "type": "integer" },
+        "requireScheduleChangeReason": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -357,6 +358,44 @@
         "summary": { "type": "string" },
         "dispatchedByUid": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "ScheduleException": {
+      "title": "ScheduleException",
+      "description": "Makeup lectures and temporary schedule changes (time, room, or cancellation) without mutating the base weekly schedule",
+      "type": "object",
+      "properties": {
+        "collegeId": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "majorId": { "type": "string" },
+        "groupId": { "type": "string" },
+        "academicYear": { "type": "string", "enum": ["ALL", "YEAR_1", "YEAR_2", "YEAR_3", "YEAR_4", "YEAR_5"] },
+        "audienceKey": { "type": "string" },
+        "linkedScheduleId": { "type": "string" },
+        "courseCode": { "type": "string" },
+        "courseName": { "type": "string" },
+        "instructorName": { "type": "string" },
+        "changeType": { "type": "string", "enum": ["MAKEUP_LECTURE", "TIME_CHANGE", "ROOM_CHANGE", "CANCELLATION"] },
+        "status": { "type": "string", "enum": ["DRAFT", "PUBLISHED", "CANCELLED", "COMPLETED"] },
+        "deliveryMode": { "type": "string", "enum": ["IN_PERSON", "ONLINE"] },
+        "onlineMeetingUrl": { "type": "string" },
+        "makeupRelation": { "type": "string", "enum": ["ADDITIONAL", "REPLACEMENT"] },
+        "eventDateMillis": { "type": "integer" },
+        "eventDateLabel": { "type": "string" },
+        "dayOfWeek": { "type": "string", "enum": ["SATURDAY", "SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY"] },
+        "originalTimeRange": { "type": "string" },
+        "originalRoom": { "type": "string" },
+        "newStartTime": { "type": "string" },
+        "newEndTime": { "type": "string" },
+        "newRoom": { "type": "string" },
+        "sessionType": { "type": "string", "enum": ["LECTURE", "LAB", "TUTORIAL"] },
+        "reason": { "type": "string" },
+        "notifyAudience": { "type": "boolean" },
+        "createdByUid": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "updatedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       }
     }
   },
@@ -444,6 +483,10 @@
     "/tasks/{taskId}": {
       "schema": { "$ref": "#/entities/AcademicTask" },
       "description": "Academic deadlines and task assignments"
+    },
+    "/schedule_exceptions/{exceptionId}": {
+      "schema": { "$ref": "#/entities/ScheduleException" },
+      "description": "Makeup lectures and temporary schedule modifications isolated by audienceKey"
     }
   }
 }

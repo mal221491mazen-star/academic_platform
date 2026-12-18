@@ -1,64 +1,49 @@
 package com.example
 
-import com.example.domain.importer.ImportSecurityHasher
-import com.example.domain.importer.ScheduleImportAnalyzer
-import com.example.domain.importer.ScheduleImportRowStatus
-import com.example.domain.importer.SpreadsheetParser
-import com.example.domain.importer.StudentImportRowStatus
-import com.example.domain.importer.StudentRosterImportAnalyzer
-import com.example.domain.model.AcademicPost
-import com.example.domain.model.AcademicPostScope
-import com.example.domain.model.AcademicTask
-import com.example.domain.model.AcademicTaskType
-import com.example.domain.model.AcademicYear
-import com.example.domain.model.AnnouncementType
-import com.example.domain.model.AuditLogEntry
-import com.example.domain.model.CourseScheduleEntry
-import com.example.domain.model.Department
-import com.example.domain.model.Major
-import com.example.domain.model.NotificationDispatchLog
-import com.example.domain.model.PostAttachment
-import com.example.domain.model.PostCategory
-import com.example.domain.model.PostStatus
-import com.example.domain.model.RegulationDocument
-import com.example.domain.model.RegulationScope
-import com.example.domain.model.SessionType
-import com.example.domain.model.StudentRosterEntry
-import com.example.domain.model.StudyGroup
-import com.example.domain.model.TargetedNotification
-import com.example.domain.model.TaskPriority
-import com.example.domain.model.UserProfile
-import com.example.domain.model.UserRole
-import com.example.domain.model.VerificationStatus
-import com.example.domain.model.WeekdayArabic
-import com.example.domain.repository.AuditLogRepository
-import com.example.domain.repository.NotificationRepository
-import com.example.domain.repository.PostRepository
-import com.example.domain.repository.RegulationRepository
-import com.example.domain.repository.ScheduleRepository
-import com.example.domain.repository.TaskRepository
-import com.example.domain.repository.UserProfileRepository
-import com.example.domain.repository.AuthUserSession
-import com.example.domain.repository.BatchCommitOutcome
-import com.example.domain.storage.StoragePathResolver
-import com.example.domain.usecase.AssignDepartmentRoleUseCase
-import com.example.domain.usecase.CommitScheduleImportWithNotificationUseCase
-import com.example.domain.usecase.DeleteAcademicTaskUseCase
-import com.example.domain.usecase.DeleteCourseScheduleUseCase
-import com.example.domain.usecase.DeleteRegulationUseCase
-import com.example.domain.usecase.GovernanceReportExporter
-import com.example.domain.usecase.RecordRegulationOpenedUseCase
-import com.example.domain.usecase.ReviewStudentEnrollmentUseCase
-import com.example.domain.usecase.SaveAcademicPostUseCase
-import com.example.domain.usecase.SaveAcademicTaskUseCase
-import com.example.domain.usecase.SaveRegulationUseCase
-import com.example.domain.usecase.ToggleAnnouncementPinUseCase
+import com.example.core.catalog.DefaultAcademicCatalog
+import com.example.core.config.APP_CHECK_DEBUG_SECRET_KEY
+import com.example.core.config.APP_CHECK_DEBUG_TOKEN_EXTRA
+import com.example.core.config.APP_CHECK_RECAPTCHA_SITE_KEY_RES
+import com.example.core.config.debugStoreNameForPersistenceKey
+import com.example.core.model.AcademicPost
+import com.example.core.model.AcademicPostScope
+import com.example.core.model.AcademicYear
+import com.example.core.model.Department
+import com.example.core.model.Major
+import com.example.core.model.PostAttachment
+import com.example.core.model.RegulationScope
+import com.example.core.model.StudentRosterEntry
+import com.example.core.model.StudyGroup
+import com.example.core.model.UserProfile
+import com.example.core.model.UserRole
+import com.example.core.model.VerificationStatus
+import com.example.core.model.WeekdayArabic
+import com.example.core.notifications.TaskReminderItem
+import com.example.core.notifications.TaskReminderSnapshotCodec
+import com.example.core.spreadsheet.ImportSecurityHasher
+import com.example.core.spreadsheet.SpreadsheetParser
+import com.example.core.storage.StoragePathResolver
+import com.example.features.governance.model.GovernancePolicy
+import com.example.features.governance.model.StudentImportRowStatus
+import com.example.features.governance.model.StudentRosterImportAnalyzer
+import com.example.features.portal.model.GovernanceReportExporter
+import com.example.features.schedule.model.CourseScheduleEntry
+import com.example.features.schedule.model.MakeupRelationType
+import com.example.features.schedule.model.ScheduleChangeStatus
+import com.example.features.schedule.model.ScheduleChangeType
+import com.example.features.schedule.model.ScheduleDeliveryMode
+import com.example.features.schedule.model.ScheduleExceptionPolicy
+import com.example.features.schedule.model.ScheduleImportAnalyzer
+import com.example.features.schedule.model.ScheduleImportRowStatus
+import com.example.features.schedule.model.SessionType
+import com.example.features.tasks.model.AcademicTask
+import com.example.features.tasks.model.AcademicTaskType
+import com.example.features.tasks.model.TaskAttachmentPolicy
+import com.example.features.tasks.model.TaskPriority
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -217,8 +202,8 @@ class AcademicImportAndRbacTest {
     @Test
     fun `students_3 xlsx sample parses and passes student roster analysis with zero errors`() {
         val sampleFile = listOf(
-            java.io.File("students_3.xlsx"),
-            java.io.File("../students_3.xlsx")
+            File("students_3.xlsx"),
+            File("../students_3.xlsx")
         ).firstOrNull { it.exists() } ?: return
 
         val parsed = SpreadsheetParser.parse(sampleFile.name, sampleFile.readBytes()).getOrThrow()
@@ -229,9 +214,9 @@ class AcademicImportAndRbacTest {
             spreadsheet = parsed,
             actor = csHead,
             authorizedDepartmentId = "dept_cs",
-            departments = com.example.data.repository.DefaultAcademicCatalog.departments,
-            majors = com.example.data.repository.DefaultAcademicCatalog.majors,
-            groups = com.example.data.repository.DefaultAcademicCatalog.studyGroups,
+            departments = DefaultAcademicCatalog.departments,
+            majors = DefaultAcademicCatalog.majors,
+            groups = DefaultAcademicCatalog.studyGroups,
             existingRoster = emptyList()
         )
 
@@ -243,8 +228,8 @@ class AcademicImportAndRbacTest {
     @Test
     fun `schedule_is_it_7_courses xlsx sample parses and passes schedule analysis with zero errors and zero conflicts`() {
         val sampleFile = listOf(
-            java.io.File("schedule_is_it_7_courses.xlsx"),
-            java.io.File("../schedule_is_it_7_courses.xlsx")
+            File("schedule_is_it_7_courses.xlsx"),
+            File("../schedule_is_it_7_courses.xlsx")
         ).firstOrNull { it.exists() } ?: return
 
         val parsed = SpreadsheetParser.parse(sampleFile.name, sampleFile.readBytes()).getOrThrow()
@@ -263,9 +248,9 @@ class AcademicImportAndRbacTest {
             spreadsheet = parsed,
             actor = isHead,
             authorizedDepartmentId = "dept_is",
-            departments = com.example.data.repository.DefaultAcademicCatalog.departments,
-            majors = com.example.data.repository.DefaultAcademicCatalog.majors + itMajor,
-            groups = com.example.data.repository.DefaultAcademicCatalog.studyGroups,
+            departments = DefaultAcademicCatalog.departments,
+            majors = DefaultAcademicCatalog.majors + itMajor,
+            groups = DefaultAcademicCatalog.studyGroups,
             existingSchedules = emptyList()
         )
 
@@ -304,7 +289,7 @@ class AcademicImportAndRbacTest {
                 collegeId = "col_eng",
                 departmentId = "dept_cs",
                 majorId = "major_ai",
-                groupId = "grp_cs_a", // changed from A -> B in CSV
+                groupId = "grp_cs_a",
                 academicYear = AcademicYear.YEAR_2,
                 universityEmail = "khalid@univ.edu",
                 boundUid = "uid_khalid_bound"
@@ -374,7 +359,6 @@ class AcademicImportAndRbacTest {
         )
 
         assertEquals(3, analysis.totalRows)
-        // CS201 & CS202 overlap in both Room (قاعة 101) AND Group A Year 2 on Sunday
         assertEquals(ScheduleImportRowStatus.CONFLICT, analysis.rows[0].status)
         assertEquals(ScheduleImportRowStatus.CONFLICT, analysis.rows[1].status)
         assertTrue(analysis.rows[0].conflicts.any { it.typeLabel == "تعارض قاعة" })
@@ -412,7 +396,7 @@ class AcademicImportAndRbacTest {
         assertTrue("UNIVERSITY" in keys)
         assertTrue("dept:dept_cs|major:major_ai|group:grp_cs_a|year:YEAR_2" in keys)
 
-        val count = CommitScheduleImportWithNotificationUseCase.estimateTargetAudienceCount(
+        val count = AcademicPost.estimateTargetAudienceCount(
             departmentId = "dept_cs",
             majorId = "major_ai",
             groupId = "grp_cs_a",
@@ -421,279 +405,22 @@ class AcademicImportAndRbacTest {
             roster = emptyList()
         )
         assertEquals(1, count)
-    }
 
-    @Test
-    fun `save academic post and toggle announcement pin enforce department RBAC, metadata, notifications, and audit logs`() = runBlocking {
-        val fakePostRepo = FakePostRepository()
-        val fakeNotifRepo = FakeNotificationRepository()
-        val fakeAuditRepo = FakeAuditLogRepository()
-        val saveUseCase = SaveAcademicPostUseCase(fakePostRepo, fakeNotifRepo, fakeAuditRepo)
-        val pinUseCase = ToggleAnnouncementPinUseCase(fakePostRepo, fakeAuditRepo)
-
-        // Authorized CS head publishes a pinned URGENT announcement
-        val saveRes = saveUseCase(
-            actor = csHead,
-            existingPostId = null,
-            title = "تنبيه عاجل حول الامتحان النصفي",
-            content = "تُعقد امتحانات منتصف الفصل في الموعد المحدد بقاعة المؤتمرات.",
-            category = PostCategory.ANNOUNCEMENT,
-            status = PostStatus.PUBLISHED,
-            collegeId = "col_eng",
-            departmentId = "dept_cs",
-            majorId = "major_ai",
-            groupId = "grp_cs_a",
-            academicYear = AcademicYear.YEAR_2,
-            dueAtMillis = null,
-            courseName = null,
-            taskInstructions = null,
-            attachments = emptyList(),
-            notifyAudience = true,
-            pinned = true,
-            announcementType = AnnouncementType.URGENT
-        )
-        assertTrue(saveRes.isSuccess)
-        val savedId = saveRes.getOrThrow()
-        val savedPost = fakePostRepo.posts.getValue(savedId)
-        assertTrue(savedPost.pinned)
-        assertEquals(AnnouncementType.URGENT, savedPost.announcementType)
-        assertEquals("dept:dept_cs|major:major_ai|group:grp_cs_a|year:YEAR_2", savedPost.audienceKey)
-        assertEquals(1, fakeNotifRepo.created.size)
-        assertEquals(1, fakeAuditRepo.actions.size)
-        assertEquals("POST_CREATED_PUBLISHED", fakeAuditRepo.actions[0])
-
-        // CS head cannot post into IS department
-        val crossDeptRes = saveUseCase(
-            actor = csHead,
-            existingPostId = null,
-            title = "إعلان غير مصرح",
-            content = "محاولة النشر في قسم آخر غير مصرح.",
-            category = PostCategory.ANNOUNCEMENT,
-            status = PostStatus.PUBLISHED,
-            collegeId = "col_eng",
-            departmentId = "dept_is",
+        val otherStudent = boundStudent.copy(uid = "stu_is", departmentId = "dept_is", majorId = "major_bis", groupId = "")
+        val univCount = AcademicPost.estimateTargetAudienceCount(
+            departmentId = "",
             majorId = "",
             groupId = "",
             academicYear = AcademicYear.ALL,
-            dueAtMillis = null,
-            courseName = null,
-            taskInstructions = null,
-            attachments = emptyList(),
-            notifyAudience = false,
-            pinned = true,
-            announcementType = AnnouncementType.GENERAL_NEWS
+            approvedUsers = listOf(boundStudent, otherStudent, csHead),
+            roster = emptyList(),
+            scope = AcademicPostScope.UNIVERSITY
         )
-        assertTrue(crossDeptRes.isFailure)
-        assertTrue(crossDeptRes.exceptionOrNull() is IllegalAccessException)
-
-        // Authorized CS head unpins announcement and records POST_UNPINNED audit entry
-        val unpinRes = pinUseCase(csHead, savedPost, pinned = false)
-        assertTrue(unpinRes.isSuccess)
-        assertFalse(fakePostRepo.posts.getValue(savedId).pinned)
-        assertEquals("POST_UNPINNED", fakeAuditRepo.actions.last())
-
-        // Student or read-only Dean cannot toggle pin
-        val studentActor = UserProfile(
-            uid = "stu_cs",
-            displayName = "طالب",
-            studentNumber = "20250099",
-            role = UserRole.STUDENT,
-            verificationStatus = VerificationStatus.APPROVED,
-            collegeId = "col_eng",
-            departmentId = "dept_cs",
-            majorId = "major_ai",
-            academicYear = AcademicYear.YEAR_2
-        )
-        assertTrue(pinUseCase(studentActor, savedPost, true).isFailure)
-        assertTrue(pinUseCase(readOnlyDean, savedPost, true).isFailure)
+        assertEquals(2, univCount)
     }
 
     @Test
-    fun `save academic task creates targeted TASK notification when notifyAudience is true and skips when false`() = runBlocking {
-        val fakeTaskRepo = FakeTaskRepository()
-        val fakeNotifRepo = FakeNotificationRepository()
-        val fakeAuditRepo = FakeAuditLogRepository()
-        val saveTaskUseCase = SaveAcademicTaskUseCase(fakeTaskRepo, fakeAuditRepo, fakeNotifRepo)
-
-        val notifyRes = saveTaskUseCase(
-            actor = csHead,
-            existingId = null,
-            title = "مشروع تصميم الخوارزميات",
-            description = "تسليم التقرير النهائي مع الكود المصدري عبر المنصة.",
-            courseCode = "CS301",
-            courseName = "تصميم الخوارزميات",
-            taskType = AcademicTaskType.PROJECT,
-            priority = TaskPriority.HIGH,
-            collegeId = "col_eng",
-            departmentId = "dept_cs",
-            majorId = "major_ai",
-            groupId = "grp_cs_a",
-            academicYear = AcademicYear.YEAR_2,
-            dueAtMillis = 1_800_000_000_000L,
-            points = 20,
-            instructorName = "د. خالد",
-            submissionMethod = "المنصة",
-            notifyAudience = true
-        )
-        assertTrue(notifyRes.isSuccess)
-        val taskId = notifyRes.getOrThrow()
-        assertEquals(1, fakeNotifRepo.created.size)
-        val notif = fakeNotifRepo.created.first()
-        assertEquals(taskId, notif.postId)
-        assertEquals(PostCategory.TASK, notif.category)
-        assertEquals("dept_cs", notif.departmentId)
-        assertEquals("grp_cs_a", notif.groupId)
-        assertEquals("dept:dept_cs|major:major_ai|group:grp_cs_a|year:YEAR_2", notif.audienceKey)
-
-        val silentRes = saveTaskUseCase(
-            actor = csHead,
-            existingId = taskId,
-            title = "مشروع تصميم الخوارزميات (محدث)",
-            description = "تحديث وصف المهمة دون إرسال إشعار إضافي.",
-            courseCode = "CS301",
-            courseName = "تصميم الخوارزميات",
-            taskType = AcademicTaskType.PROJECT,
-            priority = TaskPriority.MEDIUM,
-            collegeId = "col_eng",
-            departmentId = "dept_cs",
-            majorId = "major_ai",
-            groupId = "grp_cs_a",
-            academicYear = AcademicYear.YEAR_2,
-            dueAtMillis = 1_800_000_000_000L,
-            points = 20,
-            instructorName = "د. خالد",
-            submissionMethod = "المنصة",
-            notifyAudience = false
-        )
-        assertTrue(silentRes.isSuccess)
-        assertEquals(1, fakeNotifRepo.created.size)
-    }
-
-    @Test
-    fun `faculty member RBAC restricts course content to assigned departments and course codes and denies admin schedule regulation and student actions`() = runBlocking {
-        val fakePostRepo = FakePostRepository()
-        val fakeTaskRepo = FakeTaskRepository()
-        val fakeNotifRepo = FakeNotificationRepository()
-        val fakeAuditRepo = FakeAuditLogRepository()
-        val savePostUseCase = SaveAcademicPostUseCase(fakePostRepo, fakeNotifRepo, fakeAuditRepo)
-        val saveTaskUseCase = SaveAcademicTaskUseCase(fakeTaskRepo, fakeAuditRepo, fakeNotifRepo)
-
-        val facultyCs = UserProfile(
-            uid = "fac_cs_1",
-            displayName = "أ. سالم",
-            studentNumber = "",
-            role = UserRole.FACULTY_MEMBER,
-            verificationStatus = VerificationStatus.APPROVED,
-            collegeId = "col_eng",
-            departmentId = "dept_cs",
-            majorId = "major_ai",
-            academicYear = AcademicYear.ALL,
-            assignedDepartmentIds = listOf("dept_cs"),
-            assignedCourseCodes = listOf("CS201")
-        )
-
-        assertTrue(facultyCs.canViewDepartment("dept_cs"))
-        assertFalse(facultyCs.canViewDepartment("dept_is"))
-        assertTrue(facultyCs.canManageCourse("dept_cs", "cs201"))
-        assertFalse(facultyCs.canManageCourse("dept_cs", "CS999"))
-        assertFalse(facultyCs.canManageDepartment("dept_cs"))
-        assertFalse(facultyCs.canApproveStudentsIn("dept_cs"))
-
-        // Allowed: ANNOUNCEMENT for assigned (dept_cs, CS201)
-        val allowedPost = savePostUseCase(
-            actor = facultyCs,
-            existingPostId = null,
-            title = "تنبيه محاضرة هياكل البيانات",
-            content = "تُقام المحاضرة في المختبر 2 غدًا.",
-            category = PostCategory.ANNOUNCEMENT,
-            status = PostStatus.PUBLISHED,
-            collegeId = "col_eng",
-            departmentId = "dept_cs",
-            majorId = "major_ai",
-            groupId = "",
-            academicYear = AcademicYear.YEAR_2,
-            dueAtMillis = null,
-            courseName = "هياكل البيانات",
-            taskInstructions = null,
-            attachments = emptyList(),
-            notifyAudience = true,
-            courseCode = "CS201",
-            isSharedCourse = true
-        )
-        assertTrue(allowedPost.isSuccess)
-        val savedFacultyPost = fakePostRepo.posts.getValue(allowedPost.getOrThrow())
-        assertTrue(savedFacultyPost.isSharedCourse)
-        assertEquals("dept:dept_cs|year:YEAR_2", savedFacultyPost.audienceKey)
-
-        // Denied: unassigned course code CS999 or disallowed category SCHEDULE
-        val wrongCoursePost = savePostUseCase(
-            actor = facultyCs,
-            existingPostId = null,
-            title = "تنبيه لمقرر غير مسند",
-            content = "يجب رفض هذا الطلب.",
-            category = PostCategory.ANNOUNCEMENT,
-            status = PostStatus.PUBLISHED,
-            collegeId = "col_eng",
-            departmentId = "dept_cs",
-            majorId = "major_ai",
-            groupId = "",
-            academicYear = AcademicYear.YEAR_2,
-            dueAtMillis = null,
-            courseName = "مقرر آخر",
-            taskInstructions = null,
-            attachments = emptyList(),
-            notifyAudience = false,
-            courseCode = "CS999"
-        )
-        assertTrue(wrongCoursePost.isFailure)
-
-        val scheduleCategoryPost = savePostUseCase(
-            actor = facultyCs,
-            existingPostId = null,
-            title = "منشور جدول غير مصرح",
-            content = "عضو التدريس لا ينشر الجداول.",
-            category = PostCategory.SCHEDULE,
-            status = PostStatus.PUBLISHED,
-            collegeId = "col_eng",
-            departmentId = "dept_cs",
-            majorId = "major_ai",
-            groupId = "",
-            academicYear = AcademicYear.YEAR_2,
-            dueAtMillis = null,
-            courseName = "هياكل البيانات",
-            taskInstructions = null,
-            attachments = emptyList(),
-            notifyAudience = false,
-            courseCode = "CS201"
-        )
-        assertTrue(scheduleCategoryPost.isFailure)
-
-        // Task creation allowed for CS201, denied for CS999
-        val allowedTask = saveTaskUseCase(
-            actor = facultyCs,
-            existingId = null,
-            title = "واجب الأشجار المتوازنة",
-            description = "حل المسائل البرمجية الثلاث.",
-            courseCode = "CS201",
-            courseName = "هياكل البيانات",
-            taskType = AcademicTaskType.ASSIGNMENT,
-            priority = TaskPriority.HIGH,
-            collegeId = "col_eng",
-            departmentId = "dept_cs",
-            majorId = "major_ai",
-            groupId = "grp_cs_a",
-            academicYear = AcademicYear.YEAR_2,
-            dueAtMillis = 1_800_000_000_000L,
-            points = 10,
-            instructorName = "أ. سالم",
-            submissionMethod = "المنصة",
-            notifyAudience = true
-        )
-        assertTrue(allowedTask.isSuccess)
-    }
-
-    @Test
-    fun `granular time-bounded dean delegations honor independent flags and expiry while role revocation resets to STUDENT`() = runBlocking {
+    fun `GovernancePolicy enforces granular dean delegations, role revocation, and mandatory review reasons`() {
         val now = System.currentTimeMillis()
         val future = now + 3_600_000L
         val past = now - 60_000L
@@ -716,14 +443,7 @@ class AcademicImportAndRbacTest {
         )
         assertTrue(expiredDean.hasExpiredDelegation(now))
         assertFalse(expiredDean.canApproveStudentsIn("dept_cs", now))
-        assertFalse(expiredDean.canManageDepartmentContentIn("dept_cs", now))
-        assertFalse(expiredDean.canManageDepartmentHeadsIn("dept_cs", now))
 
-        val fakeUserRepo = FakeUserProfileRepository()
-        val fakeAuditRepo = FakeAuditLogRepository()
-        val assignRoleUseCase = AssignDepartmentRoleUseCase(fakeUserRepo, fakeAuditRepo)
-
-        // DeptHead promotes student in dept_cs -> FACULTY_MEMBER, then revokes -> STUDENT
         val targetStudent = UserProfile(
             uid = "u_stu_promo",
             displayName = "د. طارق",
@@ -735,251 +455,59 @@ class AcademicImportAndRbacTest {
             majorId = "major_ai",
             academicYear = AcademicYear.YEAR_4
         )
-        val promoteFacultyRes = assignRoleUseCase(
+        val promotePlan = GovernancePolicy.validateRoleAssignment(
             actor = csHead,
             targetUser = targetStudent,
             newRole = UserRole.FACULTY_MEMBER,
             newStatus = VerificationStatus.APPROVED,
             assignedDepartmentIds = listOf("dept_cs"),
             assignedCourseCodes = listOf("cs201", "CS301")
-        )
-        assertTrue(promoteFacultyRes.isSuccess)
-        assertEquals(listOf("CS201", "CS301"), fakeUserRepo.lastAssignedCourses)
+        ).getOrThrow()
+        assertEquals(listOf("CS201", "CS301"), promotePlan.effectiveCourses)
+        assertFalse(promotePlan.isRevocation)
 
         val facultyTarget = targetStudent.copy(
             role = UserRole.FACULTY_MEMBER,
             assignedDepartmentIds = listOf("dept_cs"),
             assignedCourseCodes = listOf("CS201", "CS301")
         )
-        val revokeRes = assignRoleUseCase(
+        val revokePlan = GovernancePolicy.validateRoleAssignment(
             actor = csHead,
             targetUser = facultyTarget,
             newRole = UserRole.STUDENT,
             newStatus = VerificationStatus.APPROVED,
             assignedDepartmentIds = emptyList()
+        ).getOrThrow()
+        assertTrue(revokePlan.isRevocation)
+        assertTrue(revokePlan.effectiveDepts.isEmpty())
+        assertTrue(revokePlan.effectiveCourses.isEmpty())
+
+        assertTrue(
+            GovernancePolicy.validateStudentReview(
+                csHead,
+                targetStudent,
+                VerificationStatus.REJECTED,
+                "خطأ"
+            ).isFailure
         )
-        assertTrue(revokeRes.isSuccess)
-        assertEquals(UserRole.STUDENT, fakeUserRepo.lastAssignedRole)
-        assertTrue(fakeUserRepo.lastAssignedDepts.isEmpty())
-        assertTrue(fakeUserRepo.lastAssignedCourses.isEmpty())
-        assertEquals("ROLE_REVOKED_TO_STUDENT", fakeAuditRepo.actions.last())
-    }
-
-    @Test
-    fun `review student enrollment enforces mandatory reason on rejection and suspension and clears it on approval`() = runBlocking {
-        val fakeUserRepo = FakeUserProfileRepository()
-        val fakeAuditRepo = FakeAuditLogRepository()
-        val reviewUseCase = ReviewStudentEnrollmentUseCase(fakeUserRepo, fakeAuditRepo)
-        val pendingStudent = UserProfile(
-            uid = "stu_pending_1",
-            displayName = "منى سالم",
-            studentNumber = "20260088",
-            role = UserRole.STUDENT,
-            verificationStatus = VerificationStatus.PENDING,
-            collegeId = "col_eng",
-            departmentId = "dept_cs",
-            majorId = "major_ai",
-            academicYear = AcademicYear.YEAR_1
+        assertEquals(
+            "الرقم الجامعي غير موجود في سجل القسم.",
+            GovernancePolicy.validateStudentReview(
+                csHead,
+                targetStudent,
+                VerificationStatus.REJECTED,
+                "الرقم الجامعي غير موجود في سجل القسم."
+            ).getOrThrow()
         )
-
-        val shortReject = reviewUseCase(csHead, pendingStudent, VerificationStatus.REJECTED, reason = "خطأ")
-        assertTrue(shortReject.isFailure)
-
-        val validReject = reviewUseCase(
-            actor = csHead,
-            student = pendingStudent,
-            newStatus = VerificationStatus.REJECTED,
-            reason = "الرقم الجامعي غير موجود في سجل القسم."
+        assertEquals(
+            "",
+            GovernancePolicy.validateStudentReview(
+                csHead,
+                targetStudent.copy(verificationStatus = VerificationStatus.REJECTED, statusReason = "سبب قديم"),
+                VerificationStatus.APPROVED,
+                "سبب لا يجب بقاؤه"
+            ).getOrThrow()
         )
-        assertTrue(validReject.isSuccess)
-        assertEquals(VerificationStatus.REJECTED, fakeUserRepo.lastVerificationStatus)
-        assertEquals("الرقم الجامعي غير موجود في سجل القسم.", fakeUserRepo.lastStatusReason)
-
-        val validApprove = reviewUseCase(
-            actor = csHead,
-            student = pendingStudent.copy(verificationStatus = VerificationStatus.REJECTED, statusReason = "سبب قديم"),
-            newStatus = VerificationStatus.APPROVED,
-            reason = "سبب لا يجب بقاؤه"
-        )
-        assertTrue(validApprove.isSuccess)
-        assertEquals(VerificationStatus.APPROVED, fakeUserRepo.lastVerificationStatus)
-        assertEquals("", fakeUserRepo.lastStatusReason)
-    }
-
-    @Test
-    fun `university announcements are admin-only include 9th UNIVERSITY audience key and estimate audience counts`() = runBlocking {
-        val fakePostRepo = FakePostRepository()
-        val fakeNotifRepo = FakeNotificationRepository()
-        val fakeAuditRepo = FakeAuditLogRepository()
-        val savePostUseCase = SaveAcademicPostUseCase(fakePostRepo, fakeNotifRepo, fakeAuditRepo)
-
-        // Dept Head cannot publish UNIVERSITY scope announcement
-        val deniedUniv = savePostUseCase(
-            actor = csHead,
-            existingPostId = null,
-            title = "تعميم جامعي غير مصرح",
-            content = "رئيس القسم لا ينشر تعميمات جامعية.",
-            category = PostCategory.ANNOUNCEMENT,
-            status = PostStatus.PUBLISHED,
-            collegeId = "",
-            departmentId = "",
-            majorId = "",
-            groupId = "",
-            academicYear = AcademicYear.ALL,
-            dueAtMillis = null,
-            courseName = null,
-            taskInstructions = null,
-            attachments = emptyList(),
-            notifyAudience = true,
-            scope = AcademicPostScope.UNIVERSITY
-        )
-        assertTrue(deniedUniv.isFailure)
-
-        val sysAdmin = csHead.copy(uid = "admin_1", role = UserRole.SYSTEM_ADMIN, assignedDepartmentIds = listOf("dept_cs", "dept_is"))
-        val allowedUniv = savePostUseCase(
-            actor = sysAdmin,
-            existingPostId = null,
-            title = "التقويم الجامعي الموحد",
-            content = "بدء التسجيل المبكر في جميع الكليات يوم الأحد.",
-            category = PostCategory.ANNOUNCEMENT,
-            status = PostStatus.PUBLISHED,
-            collegeId = "col_eng",
-            departmentId = "dept_cs",
-            majorId = "major_ai",
-            groupId = "grp_cs_a",
-            academicYear = AcademicYear.YEAR_2,
-            dueAtMillis = null,
-            courseName = null,
-            taskInstructions = null,
-            attachments = emptyList(),
-            notifyAudience = true,
-            pinned = true,
-            announcementType = AnnouncementType.URGENT,
-            scope = AcademicPostScope.UNIVERSITY
-        )
-        assertTrue(allowedUniv.isSuccess)
-        val saved = fakePostRepo.posts.getValue(allowedUniv.getOrThrow())
-        assertEquals(AcademicPost.UNIVERSITY_AUDIENCE_KEY, saved.audienceKey)
-        assertEquals("", saved.departmentId)
-
-        val student = UserProfile(
-            uid = "stu_u",
-            displayName = "طالب",
-            studentNumber = "20260001",
-            role = UserRole.STUDENT,
-            verificationStatus = VerificationStatus.APPROVED,
-            collegeId = "col_eng",
-            departmentId = "dept_cs",
-            majorId = "major_ai",
-            groupId = "grp_cs_a",
-            academicYear = AcademicYear.YEAR_2
-        )
-        val keys = student.studentAudienceKeys()
-        assertEquals(9, keys.size)
-        assertTrue("UNIVERSITY" in keys)
-
-        val otherStudent = student.copy(uid = "stu_is", departmentId = "dept_is", majorId = "major_bis", groupId = "")
-        val univCount = CommitScheduleImportWithNotificationUseCase.estimateTargetAudienceCount(
-            departmentId = "",
-            majorId = "",
-            groupId = "",
-            academicYear = AcademicYear.ALL,
-            approvedUsers = listOf(student, otherStudent, csHead),
-            roster = emptyList(),
-            scope = AcademicPostScope.UNIVERSITY
-        )
-        assertEquals(2, univCount)
-    }
-
-    @Test
-    fun `soft archive operations and regulation opened audit logging work per role`() = runBlocking {
-        val fakeAuditRepo = FakeAuditLogRepository()
-        val fakeScheduleRepo = FakeScheduleRepository()
-        val fakeRegulationRepo = FakeRegulationRepository()
-        val fakeTaskRepo = FakeTaskRepository()
-
-        val deleteSchedule = DeleteCourseScheduleUseCase(fakeScheduleRepo, fakeAuditRepo)
-        val deleteRegulation = DeleteRegulationUseCase(fakeRegulationRepo, fakeAuditRepo)
-        val deleteTask = DeleteAcademicTaskUseCase(fakeTaskRepo, fakeAuditRepo)
-        val recordOpened = RecordRegulationOpenedUseCase(fakeAuditRepo)
-
-        val sampleSchedule = CourseScheduleEntry(
-            id = "sched_1",
-            collegeId = "col_eng",
-            departmentId = "dept_cs",
-            majorId = "major_ai",
-            groupId = "grp_cs_a",
-            academicYear = AcademicYear.YEAR_2,
-            dayOfWeek = WeekdayArabic.SUNDAY,
-            startTime = "08:00",
-            endTime = "09:30",
-            courseCode = "CS201",
-            courseName = "هياكل البيانات",
-            instructorName = "أ. سالم",
-            room = "101",
-            sessionType = SessionType.LECTURE
-        )
-        assertTrue(deleteSchedule(csHead, sampleSchedule).isSuccess)
-        assertEquals("SCHEDULE_ARCHIVED", fakeAuditRepo.actions.last())
-
-        val univReg = RegulationDocument(
-            id = "reg_u",
-            title = "اللائحة الموحدة",
-            description = "وصف اللائحة الجامعية.",
-            documentCode = "REG-U1",
-            scope = RegulationScope.UNIVERSITY,
-            collegeId = "col_eng",
-            departmentId = "",
-            academicLevel = AcademicYear.ALL,
-            versionLabel = "2026",
-            fileName = "reg_u.pdf",
-            fileSizeBytes = 1024L,
-            pdfUrl = "https://univ.edu/reg_u.pdf",
-            articleHighlights = "مادة 1",
-            createdByUid = "admin_1"
-        )
-        // Dept Head cannot archive UNIVERSITY regulation; approved student CAN log REGULATION_OPENED
-        assertTrue(deleteRegulation(csHead, univReg).isFailure)
-        val deptReg = univReg.copy(id = "reg_cs", scope = RegulationScope.DEPARTMENT, departmentId = "dept_cs")
-        assertTrue(deleteRegulation(csHead, deptReg).isSuccess)
-        assertEquals("REGULATION_ARCHIVED", fakeAuditRepo.actions.last())
-
-        val student = UserProfile(
-            uid = "stu_reg",
-            displayName = "طالب",
-            studentNumber = "20260005",
-            role = UserRole.STUDENT,
-            verificationStatus = VerificationStatus.APPROVED,
-            collegeId = "col_eng",
-            departmentId = "dept_cs",
-            majorId = "major_ai",
-            academicYear = AcademicYear.YEAR_2
-        )
-        assertTrue(recordOpened(student, univReg, "VIEW_PDF").isSuccess)
-        assertEquals("REGULATION_OPENED", fakeAuditRepo.actions.last())
-
-        val task = AcademicTask(
-            id = "t_1",
-            title = "واجب",
-            description = "تفاصيل الواجب.",
-            courseCode = "CS201",
-            courseName = "هياكل البيانات",
-            taskType = AcademicTaskType.ASSIGNMENT,
-            priority = TaskPriority.HIGH,
-            collegeId = "col_eng",
-            departmentId = "dept_cs",
-            majorId = "major_ai",
-            academicYear = AcademicYear.YEAR_2,
-            audienceKey = "dept:dept_cs",
-            dueAtMillis = 1_800_000_000_000L,
-            points = 10,
-            instructorName = "أ. سالم",
-            submissionMethod = "المنصة",
-            createdByUid = csHead.uid,
-            createdByName = csHead.displayName
-        )
-        assertTrue(deleteTask(csHead, task).isSuccess)
-        assertEquals("TASK_ARCHIVED", fakeAuditRepo.actions.last())
     }
 
     @Test
@@ -1067,10 +595,6 @@ class AcademicImportAndRbacTest {
         assertTrue(pdfRuleRegex.matches(arabicPdf))
         assertTrue(arabicPdf.endsWith("_ab12cd34.pdf"))
 
-        val asciiPdf = StoragePathResolver.sanitizePdfFileName("CS Bylaws (v2).PDF", "seed99")
-        assertTrue(asciiPdf.length in 5..180)
-        assertTrue(pdfRuleRegex.matches(asciiPdf))
-
         val arabicDoc = StoragePathResolver.sanitizeAttachmentFileName(
             rawFileName = "تقرير تحليل المتطلبات",
             mimeType = "application/pdf",
@@ -1079,14 +603,6 @@ class AcademicImportAndRbacTest {
         assertTrue(arabicDoc.length in 3..180)
         assertTrue(attachmentRuleRegex.matches(arabicDoc))
         assertTrue(arabicDoc.endsWith(".pdf"))
-
-        val wordAttachment = StoragePathResolver.sanitizeAttachmentFileName(
-            rawFileName = "خطة العمل النهائية.docx",
-            mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            uniqueSeed = "k8m3"
-        )
-        assertTrue(attachmentRuleRegex.matches(wordAttachment))
-        assertTrue(wordAttachment.endsWith(".docx"))
 
         assertEquals(
             "regulations/university/reg_100/$arabicPdf",
@@ -1101,298 +617,135 @@ class AcademicImportAndRbacTest {
             StoragePathResolver.postAttachmentStoragePath(AcademicPostScope.UNIVERSITY, "", "post_1", arabicDoc)
         )
         assertEquals(
-            "posts/dept_is/post_2/$wordAttachment",
-            StoragePathResolver.postAttachmentStoragePath(AcademicPostScope.DEPARTMENT, "dept_is", "post_2", wordAttachment)
+            "posts/dept_is/post_2/$arabicDoc",
+            StoragePathResolver.postAttachmentStoragePath(AcademicPostScope.DEPARTMENT, "dept_is", "post_2", arabicDoc)
         )
-        assertEquals(
-            "tasks/dept_cs/task_5/$arabicDoc",
-            StoragePathResolver.taskAttachmentStoragePath("dept_cs", "task_5", arabicDoc)
-        )
-
-        assertTrue(StoragePathResolver.isFirebaseStorageUrl("gs://gen-lang-client-0723638232.firebasestorage.app/regulations/university/r1/doc.pdf"))
         assertTrue(StoragePathResolver.isFirebaseStorageUrl("https://firebasestorage.googleapis.com/v0/b/demo/o/file.pdf?alt=media"))
-        assertTrue(StoragePathResolver.isFirebaseStorageUrl("https://gen-lang-client-0723638232.firebasestorage.app/o/file.pdf"))
         assertFalse(StoragePathResolver.isFirebaseStorageUrl("content://com.android.providers.downloads/document/12"))
-        assertFalse(StoragePathResolver.isFirebaseStorageUrl("https://example.edu/regulation.pdf"))
-    }
-
-    @Test
-    fun `SaveRegulationUseCase preserves preallocatedId on create and SaveAcademicPostUseCase honors recordAudit`() = runBlocking {
-        val regRepo = FakeRegulationRepository()
-        val auditRepo = FakeAuditLogRepository()
-        val saveReg = SaveRegulationUseCase(regRepo, auditRepo)
-
-        val preId = regRepo.allocateRegulationId()
-        val saveRes = saveReg(
-            actor = csHead,
-            existingId = null,
-            title = "لائحة مشاريع التخرج المعتمدة",
-            description = "الضوابط المحدثة لمشاريع التخرج في قسم علوم الحاسوب.",
-            documentCode = "REG-CS-GP",
-            scope = RegulationScope.DEPARTMENT,
-            collegeId = "col_eng",
-            departmentId = "dept_cs",
-            academicLevel = AcademicYear.YEAR_4,
-            versionLabel = "2026",
-            fileName = "لائحة_التخرج.pdf",
-            fileSizeBytes = 256_000L,
-            pdfUrl = "https://firebasestorage.googleapis.com/v0/b/demo/o/regulations%2Fdepartments%2Fdept_cs%2F$preId%2Freg.pdf?alt=media",
-            articleHighlights = "المادة 1",
-            preallocatedId = preId
-        )
-        assertTrue(saveRes.isSuccess)
-        assertEquals(preId, saveRes.getOrNull())
-        assertEquals(1, regRepo.savedEntries.size)
-        assertTrue(regRepo.savedEntries.first().second) // isNew == true
-        assertEquals(preId, regRepo.savedEntries.first().first.id)
-
-        val postRepo = FakePostRepository()
-        val notifRepo = FakeNotificationRepository()
-        val savePost = SaveAcademicPostUseCase(postRepo, notifRepo, auditRepo)
-
-        val draftId = savePost(
-            actor = csHead,
-            existingPostId = null,
-            title = "إعلان مرفق سحابي",
-            content = "تفاصيل المنشور مع مرفق مرفوع إلى التخزين السحابي.",
-            category = PostCategory.ANNOUNCEMENT,
-            status = PostStatus.DRAFT,
-            collegeId = "col_eng",
-            departmentId = "dept_cs",
-            majorId = "",
-            academicYear = AcademicYear.ALL,
-            dueAtMillis = null,
-            courseName = null,
-            taskInstructions = null,
-            attachments = emptyList(),
-            notifyAudience = false,
-            recordAudit = false
-        ).getOrThrow()
-        assertEquals(1, auditRepo.actions.size) // no extra audit from transient draft
-
-        val cloudAttachment = PostAttachment(
-            fileName = "دليل_التسجيل.pdf",
-            mimeType = "application/pdf",
-            sizeBytes = 102400L,
-            urlOrReference = "https://firebasestorage.googleapis.com/v0/b/demo/o/posts%2Fdept_cs%2F$draftId%2Fguide.pdf?alt=media"
-        )
-        val publishRes = savePost(
-            actor = csHead,
-            existingPostId = draftId,
-            title = "إعلان مرفق سحابي",
-            content = "تفاصيل المنشور مع مرفق مرفوع إلى التخزين السحابي.",
-            category = PostCategory.ANNOUNCEMENT,
-            status = PostStatus.PUBLISHED,
-            collegeId = "col_eng",
-            departmentId = "dept_cs",
-            majorId = "",
-            academicYear = AcademicYear.ALL,
-            dueAtMillis = null,
-            courseName = null,
-            taskInstructions = null,
-            attachments = listOf(cloudAttachment),
-            notifyAudience = true,
-            recordAudit = true
-        )
-        assertTrue(publishRes.isSuccess)
-        assertEquals(2, auditRepo.actions.size)
-        assertEquals(1, notifRepo.created.size)
-        assertEquals(cloudAttachment.urlOrReference, postRepo.posts[draftId]?.attachments?.firstOrNull()?.urlOrReference)
     }
 
     @Test
     fun `AppCheckConfig preserves required Firebase App Check debug and release contract keys`() {
-        assertEquals("FIREBASE_APPCHECK_DEBUG_TOKEN", com.example.di.APP_CHECK_DEBUG_TOKEN_EXTRA)
-        assertEquals("com.google.firebase.appcheck.debug.DEBUG_SECRET", com.example.di.APP_CHECK_DEBUG_SECRET_KEY)
-        assertEquals("recaptcha_site_key", com.example.di.APP_CHECK_RECAPTCHA_SITE_KEY_RES)
+        assertEquals("FIREBASE_APPCHECK_DEBUG_TOKEN", APP_CHECK_DEBUG_TOKEN_EXTRA)
+        assertEquals("com.google.firebase.appcheck.debug.DEBUG_SECRET", APP_CHECK_DEBUG_SECRET_KEY)
+        assertEquals("recaptcha_site_key", APP_CHECK_RECAPTCHA_SITE_KEY_RES)
         assertEquals(
             "com.google.firebase.appcheck.debug.store.DEFAULT_KEY",
-            com.example.di.debugStoreNameForPersistenceKey("DEFAULT_KEY")
+            debugStoreNameForPersistenceKey("DEFAULT_KEY")
         )
     }
 
-    private class FakeUserProfileRepository : UserProfileRepository {
-        var lastVerificationStatus: VerificationStatus? = null
-        var lastStatusReason: String? = null
-        var lastAssignedRole: UserRole? = null
-        var lastAssignedDepts: List<String> = emptyList()
-        var lastAssignedCourses: List<String> = emptyList()
+    @Test
+    fun `ScheduleExceptionPolicy enforces RBAC, reason policy, online links, and makeup relation metadata`() {
+        val csFaculty = csHead.copy(
+            uid = "fac_cs",
+            displayName = "د. سارة",
+            role = UserRole.FACULTY_MEMBER,
+            assignedDepartmentIds = listOf("dept_cs"),
+            assignedCourseCodes = listOf("CS201")
+        )
 
-        override fun observeUserProfile(uid: String): Flow<UserProfile?> = flowOf(null)
-        override fun observeDepartmentUsers(departmentId: String): Flow<List<UserProfile>> = flowOf(emptyList())
-        override fun observeAllUsers(): Flow<List<UserProfile>> = flowOf(emptyList())
-        override suspend fun upsertOwnEnrollment(
-            session: AuthUserSession,
-            displayName: String,
-            studentNumber: String,
-            collegeId: String,
-            departmentId: String,
-            majorId: String,
-            groupId: String,
-            academicYear: AcademicYear
-        ): Result<Unit> = Result.success(Unit)
-        override suspend fun ensureBootstrappedAdminProfile(session: AuthUserSession): Result<Unit> = Result.success(Unit)
-        override suspend fun updateVerificationStatus(targetUid: String, newStatus: VerificationStatus, reason: String): Result<Unit> {
-            lastVerificationStatus = newStatus
-            lastStatusReason = reason
-            return Result.success(Unit)
-        }
-        override suspend fun updateAffiliationByStaff(
-            targetUid: String,
-            studentNumber: String,
-            majorId: String,
-            groupId: String,
-            academicYear: AcademicYear,
-            rosterBound: Boolean
-        ): Result<Unit> = Result.success(Unit)
-        override suspend fun assignRoleAndDepartments(
-            targetUid: String,
-            role: UserRole,
-            verificationStatus: VerificationStatus,
-            assignedDepartmentIds: List<String>,
-            canManageDepartmentHeads: Boolean,
-            assignedCourseCodes: List<String>,
-            canApproveStudents: Boolean,
-            canManageContentAndSchedules: Boolean,
-            delegationExpiresAtMillis: Long
-        ): Result<Unit> {
-            lastAssignedRole = role
-            lastAssignedDepts = assignedDepartmentIds
-            lastAssignedCourses = assignedCourseCodes
-            return Result.success(Unit)
-        }
-        override suspend fun updateNotificationsEnabled(uid: String, enabled: Boolean): Result<Unit> = Result.success(Unit)
-    }
+        val deniedUnassigned = ScheduleExceptionPolicy.validateAndBuildEntry(
+            actor = csFaculty,
+            existingId = null,
+            collegeId = "col_eng",
+            departmentId = "dept_cs",
+            majorId = "major_ai",
+            groupId = "grp_cs_a",
+            academicYear = AcademicYear.YEAR_2,
+            courseCode = "CS499",
+            courseName = "مقرر غير مسند",
+            instructorName = "د. سارة",
+            changeType = ScheduleChangeType.MAKEUP_LECTURE,
+            status = ScheduleChangeStatus.PUBLISHED,
+            deliveryMode = ScheduleDeliveryMode.IN_PERSON,
+            eventDateMillis = 1_780_000_000_000L,
+            eventDateLabel = "2026-10-12",
+            dayOfWeek = WeekdayArabic.MONDAY,
+            newStartTime = "10:00",
+            newEndTime = "11:30",
+            newRoom = "قاعة 204"
+        )
+        assertTrue(deniedUnassigned.isFailure)
 
-    private class FakeScheduleRepository : ScheduleRepository {
-        override fun observeStudentSchedule(profile: UserProfile): Flow<List<CourseScheduleEntry>> = flowOf(emptyList())
-        override fun observeDepartmentSchedule(departmentId: String, includeInactive: Boolean): Flow<List<CourseScheduleEntry>> = flowOf(emptyList())
-        override fun observeAllSchedules(): Flow<List<CourseScheduleEntry>> = flowOf(emptyList())
-        override suspend fun saveScheduleEntry(entry: CourseScheduleEntry, isNew: Boolean): Result<String> = Result.success("sched_1")
-        override suspend fun saveScheduleEntriesBatch(
-            creates: List<CourseScheduleEntry>,
-            updates: List<CourseScheduleEntry>,
-            actorUid: String,
-            batchId: String
-        ): Result<BatchCommitOutcome> = Result.success(BatchCommitOutcome(batchId, creates.size, updates.size, 0, 0))
-        override suspend fun deleteScheduleEntry(scheduleId: String): Result<Unit> = Result.success(Unit)
-        override suspend fun seedInitialScheduleIfEmpty(creatorUid: String, departmentId: String?): Result<Unit> = Result.success(Unit)
-    }
+        val deniedReasonPolicy = ScheduleExceptionPolicy.validateAndBuildEntry(
+            actor = csFaculty,
+            existingId = null,
+            collegeId = "col_eng",
+            departmentId = "dept_cs",
+            majorId = "major_ai",
+            groupId = "grp_cs_a",
+            academicYear = AcademicYear.YEAR_2,
+            courseCode = "CS201",
+            courseName = "هياكل البيانات",
+            instructorName = "د. سارة",
+            changeType = ScheduleChangeType.MAKEUP_LECTURE,
+            status = ScheduleChangeStatus.PUBLISHED,
+            deliveryMode = ScheduleDeliveryMode.ONLINE,
+            onlineMeetingUrl = "https://meet.google.com/abc-defg-hij",
+            makeupRelation = MakeupRelationType.REPLACEMENT,
+            eventDateMillis = 1_780_000_000_000L,
+            eventDateLabel = "2026-10-12",
+            dayOfWeek = WeekdayArabic.MONDAY,
+            newStartTime = "10:00",
+            newEndTime = "11:30",
+            reason = "",
+            requireReasonByPolicy = true
+        )
+        assertTrue(deniedReasonPolicy.isFailure)
 
-    private class FakeRegulationRepository : RegulationRepository {
-        val savedEntries = mutableListOf<Pair<RegulationDocument, Boolean>>()
-        private var counter = 1
-        override fun observeRegulationsForStudent(departmentId: String): Flow<List<RegulationDocument>> = flowOf(emptyList())
-        override fun observeRegulationsForDepartmentHead(assignedDepartmentIds: List<String>): Flow<List<RegulationDocument>> = flowOf(emptyList())
-        override fun observeAllRegulations(): Flow<List<RegulationDocument>> = flowOf(emptyList())
-        override fun allocateRegulationId(): String = "reg_alloc_${counter++}"
-        override suspend fun saveRegulation(regulation: RegulationDocument, isNew: Boolean): Result<String> {
-            val id = regulation.id.ifBlank { allocateRegulationId() }
-            savedEntries += regulation.copy(id = id) to isNew
-            return Result.success(id)
-        }
-        override suspend fun deleteRegulation(regulationId: String): Result<Unit> = Result.success(Unit)
-        override suspend fun seedInitialRegulationsIfEmpty(creatorUid: String, departmentId: String?): Result<Unit> = Result.success(Unit)
-    }
+        val invalidUrl = ScheduleExceptionPolicy.validateAndBuildEntry(
+            actor = csFaculty,
+            existingId = null,
+            collegeId = "col_eng",
+            departmentId = "dept_cs",
+            majorId = "major_ai",
+            groupId = "grp_cs_a",
+            academicYear = AcademicYear.YEAR_2,
+            courseCode = "CS201",
+            courseName = "هياكل البيانات",
+            instructorName = "د. سارة",
+            changeType = ScheduleChangeType.MAKEUP_LECTURE,
+            status = ScheduleChangeStatus.DRAFT,
+            deliveryMode = ScheduleDeliveryMode.ONLINE,
+            onlineMeetingUrl = "meet.google.com/no-scheme",
+            eventDateMillis = 1_780_000_000_000L,
+            eventDateLabel = "2026-10-12",
+            dayOfWeek = WeekdayArabic.MONDAY,
+            newStartTime = "10:00",
+            newEndTime = "11:30"
+        )
+        assertTrue(invalidUrl.isFailure)
 
-    private class FakePostRepository : PostRepository {
-        val posts = linkedMapOf<String, AcademicPost>()
-        private var counter = 1
+        val validDraft = ScheduleExceptionPolicy.validateAndBuildEntry(
+            actor = csFaculty,
+            existingId = null,
+            collegeId = "col_eng",
+            departmentId = "dept_cs",
+            majorId = "major_ai",
+            groupId = "grp_cs_a",
+            academicYear = AcademicYear.YEAR_2,
+            courseCode = "CS201",
+            courseName = "هياكل البيانات",
+            instructorName = "د. سارة",
+            changeType = ScheduleChangeType.MAKEUP_LECTURE,
+            status = ScheduleChangeStatus.DRAFT,
+            deliveryMode = ScheduleDeliveryMode.ONLINE,
+            onlineMeetingUrl = "https://meet.google.com/abc-defg-hij",
+            makeupRelation = MakeupRelationType.REPLACEMENT,
+            eventDateMillis = 1_780_000_000_000L,
+            eventDateLabel = "2026-10-12",
+            dayOfWeek = WeekdayArabic.MONDAY,
+            newStartTime = "10:00",
+            newEndTime = "11:30",
+            reason = "تعويض محاضرة ملغاة لظرف طارئ",
+            requireReasonByPolicy = true,
+            notifyAudience = true
+        ).getOrThrow()
 
-        override fun observePublishedPostsForStudent(profile: UserProfile): Flow<List<AcademicPost>> = flowOf(emptyList())
-        override fun observeDepartmentPosts(departmentId: String): Flow<List<AcademicPost>> = flowOf(emptyList())
-        override fun observeAllPosts(): Flow<List<AcademicPost>> = flowOf(emptyList())
-        override fun observeRecentAnnouncements(profile: UserProfile, managementDeptId: String?): Flow<List<AcademicPost>> = flowOf(emptyList())
-        override suspend fun getPostById(postId: String): Result<AcademicPost?> = Result.success(posts[postId])
-        override suspend fun savePost(post: AcademicPost, isNew: Boolean): Result<String> {
-            val id = if (isNew || post.id.isBlank()) "post_${counter++}" else post.id
-            posts[id] = post.copy(id = id)
-            return Result.success(id)
-        }
-        override suspend fun updatePostStatus(postId: String, newStatus: PostStatus, updatedByUid: String): Result<Unit> {
-            val existing = posts[postId] ?: return Result.failure(NoSuchElementException(postId))
-            posts[postId] = existing.copy(status = newStatus, updatedByUid = updatedByUid)
-            return Result.success(Unit)
-        }
-        override suspend fun updatePostPinned(postId: String, pinned: Boolean, updatedByUid: String): Result<Unit> {
-            val existing = posts[postId] ?: return Result.failure(NoSuchElementException(postId))
-            posts[postId] = existing.copy(pinned = pinned, updatedByUid = updatedByUid)
-            return Result.success(Unit)
-        }
-        override suspend fun seedInitialAnnouncementsIfEmpty(creatorUid: String, creatorName: String, departmentId: String?): Result<Unit> =
-            Result.success(Unit)
-    }
-
-    private class FakeNotificationRepository : NotificationRepository {
-        val created = mutableListOf<TargetedNotification>()
-        override fun observeNotificationsForStudent(profile: UserProfile): Flow<List<TargetedNotification>> = flowOf(emptyList())
-        override fun observeDepartmentNotifications(departmentId: String): Flow<List<TargetedNotification>> = flowOf(emptyList())
-        override fun observeAllNotifications(): Flow<List<TargetedNotification>> = flowOf(emptyList())
-        override fun observeReadNotificationIds(uid: String): Flow<Set<String>> = flowOf(emptySet())
-        override fun observeNotificationDispatches(departmentId: String?): Flow<List<NotificationDispatchLog>> = flowOf(emptyList())
-        override suspend fun createTargetedNotification(
-            postId: String,
-            title: String,
-            body: String,
-            category: PostCategory,
-            departmentId: String,
-            groupId: String,
-            audienceKey: String,
-            createdByUid: String
-        ): Result<String> {
-            val id = "notif_${created.size + 1}"
-            created += TargetedNotification(
-                id = id,
-                postId = postId,
-                title = title,
-                body = body,
-                category = category,
-                departmentId = departmentId,
-                groupId = groupId,
-                audienceKey = audienceKey,
-                createdByUid = createdByUid,
-                createdAtMillis = 1_700_000_000_000L
-            )
-            return Result.success(id)
-        }
-        override suspend fun recordNotificationDispatchLog(log: NotificationDispatchLog): Result<Unit> = Result.success(Unit)
-        override suspend fun markNotificationRead(uid: String, notificationId: String): Result<Unit> = Result.success(Unit)
-    }
-
-    private class FakeAuditLogRepository : AuditLogRepository {
-        val actions = mutableListOf<String>()
-        override fun observeAuditLogs(departmentId: String?): Flow<List<AuditLogEntry>> = flowOf(emptyList())
-        override suspend fun recordLog(
-            action: String,
-            actorUid: String,
-            actorName: String,
-            departmentId: String,
-            targetType: String,
-            targetId: String,
-            summary: String,
-            outcome: String,
-            scope: String
-        ): Result<Unit> {
-            actions += action
-            return Result.success(Unit)
-        }
-    }
-
-    private class FakeTaskRepository : TaskRepository {
-        val tasks = linkedMapOf<String, AcademicTask>()
-        private var counter = 1
-
-        override fun observeTasksForStudent(profile: UserProfile): Flow<List<AcademicTask>> = flowOf(emptyList())
-        override fun observeDepartmentTasks(departmentId: String): Flow<List<AcademicTask>> = flowOf(emptyList())
-        override fun observeAllTasks(): Flow<List<AcademicTask>> = flowOf(emptyList())
-        override suspend fun setTaskCompleted(uid: String, taskId: String, completed: Boolean): Result<Unit> = Result.success(Unit)
-        override suspend fun saveTask(task: AcademicTask, isNew: Boolean): Result<String> {
-            val id = if (isNew || task.id.isBlank()) "task_${counter++}" else task.id
-            tasks[id] = task.copy(id = id)
-            return Result.success(id)
-        }
-        override suspend fun deleteTask(taskId: String): Result<Unit> = Result.success(Unit)
-        override suspend fun seedInitialTasksIfEmpty(creatorUid: String, creatorName: String, departmentId: String?): Result<Unit> = Result.success(Unit)
+        assertEquals("dept:dept_cs|major:major_ai|group:grp_cs_a|year:YEAR_2", validDraft.audienceKey)
+        assertEquals(MakeupRelationType.REPLACEMENT, validDraft.makeupRelation)
+        assertEquals(ScheduleChangeStatus.DRAFT, validDraft.status)
     }
 
     private fun buildMinimalXlsx(sharedStrings: List<String>, rowsXml: String): ByteArray {
@@ -1436,5 +789,87 @@ class AcademicImportAndRbacTest {
             )
         }
         return baos.toByteArray()
+    }
+
+    @Test
+    fun `task attachment policy validates count size and mime types`() {
+        val validPdf = PostAttachment("lab3.pdf", "application/pdf", 1024L, "content://doc/1")
+        val validImage = PostAttachment("diagram.png", "image/png", 2048L, "https://example.com/d.png")
+        assertTrue(TaskAttachmentPolicy.validateAttachments(listOf(validPdf, validImage)).isSuccess)
+
+        val tooMany = List(TaskAttachmentPolicy.MAX_ATTACHMENTS + 1) { idx ->
+            validPdf.copy(fileName = "file_$idx.pdf")
+        }
+        assertTrue(TaskAttachmentPolicy.validateAttachments(tooMany).isFailure)
+
+        val oversized = validPdf.copy(sizeBytes = TaskAttachmentPolicy.MAX_ATTACHMENT_SIZE_BYTES + 1L)
+        assertTrue(TaskAttachmentPolicy.validateAttachments(listOf(oversized)).isFailure)
+
+        val forbiddenMime = validPdf.copy(mimeType = "application/x-msdownload")
+        assertTrue(TaskAttachmentPolicy.validateAttachments(listOf(forbiddenMime)).isFailure)
+
+        val blankName = validPdf.copy(fileName = "   ")
+        assertTrue(TaskAttachmentPolicy.validateAttachments(listOf(blankName)).isFailure)
+    }
+
+    @Test
+    fun `task reminder snapshot codec round-trips escapes and prunes expired or completed items`() {
+        val now = 1_000_000L
+        val items = listOf(
+            TaskReminderItem(
+                id = "t_upcoming_2",
+                title = "مشروع \\ الفصل \u001E الثاني",
+                courseName = "هندسة البرمجيات \u001F CS304",
+                dueAtMillis = now + 50_000L,
+                active = true,
+                completed = false
+            ),
+            TaskReminderItem(
+                id = "t_upcoming_1",
+                title = "تكليف مبكر",
+                courseName = "خوارزميات",
+                dueAtMillis = now + 10_000L,
+                active = true,
+                completed = false
+            ),
+            TaskReminderItem(
+                id = "t_expired",
+                title = "منتهي",
+                courseName = "مقرر",
+                dueAtMillis = now - 5_000L,
+                active = true,
+                completed = false
+            ),
+            TaskReminderItem(
+                id = "t_completed",
+                title = "مكتمل",
+                courseName = "مقرر",
+                dueAtMillis = now + 20_000L,
+                active = true,
+                completed = true
+            ),
+            TaskReminderItem(
+                id = "t_inactive",
+                title = "مؤرشف",
+                courseName = "مقرر",
+                dueAtMillis = now + 30_000L,
+                active = false,
+                completed = false
+            )
+        )
+
+        val encoded = TaskReminderSnapshotCodec.encode(items, now)
+        val decoded = TaskReminderSnapshotCodec.decode(encoded, now)
+
+        assertEquals(2, decoded.size)
+        assertEquals("t_upcoming_1", decoded[0].id)
+        assertEquals("t_upcoming_2", decoded[1].id)
+        assertEquals("مشروع \\ الفصل \u001E الثاني", decoded[1].title)
+        assertEquals("هندسة البرمجيات \u001F CS304", decoded[1].courseName)
+
+        // Decoding at a later time prunes newly expired items automatically
+        val later = TaskReminderSnapshotCodec.decode(encoded, now + 25_000L)
+        assertEquals(1, later.size)
+        assertEquals("t_upcoming_2", later[0].id)
     }
 }

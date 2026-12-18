@@ -26,26 +26,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.res.ResourcesCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
-import com.example.di.AppContainer
-import com.example.di.configureAppCheck
+import com.example.core.config.configureAppCheck
+import com.example.core.model.AuthUserSession
+import com.example.core.mvc.UiState
+import com.example.core.mvc.rememberMvcController
+import com.example.core.notifications.AcademicNotificationHelper
+import com.example.core.ui.EmptyAcademicState
+import com.example.core.ui.PortalTab
+import com.example.core.ui.theme.AcademicPlatformTheme
+import com.example.features.auth.controller.AuthController
+import com.example.features.auth.view.AuthScreen
+import com.example.features.onboarding.controller.OnboardingController
+import com.example.features.onboarding.view.EnrollmentOnboardingScreen
+import com.example.features.onboarding.view.VerificationPendingScreen
+import com.example.features.portal.view.MainPortalHost
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import com.example.domain.repository.AuthUserSession
-import com.example.presentation.auth.AuthScreen
-import com.example.presentation.auth.AuthViewModel
-import com.example.presentation.common.AcademicNotificationHelper
-import com.example.presentation.common.EmptyAcademicState
-import com.example.presentation.common.UiState
-import com.example.presentation.main.MainPortalHost
-import com.example.presentation.main.MainPortalViewModel
-import com.example.presentation.main.PortalTab
-import com.example.presentation.onboarding.EnrollmentOnboardingScreen
-import com.example.presentation.onboarding.OnboardingViewModel
-import com.example.presentation.onboarding.VerificationPendingScreen
-import com.example.ui.theme.AcademicPlatformTheme
 
 class MainActivity : ComponentActivity() {
 
@@ -138,7 +134,7 @@ private fun AppNavigation(
             runCatching { ResourcesCompat.getFont(appContext, R.font.cairo) }
             appContainer.credentialManager
             appContainer.firestore
-            appContainer.authRepository.currentSession()
+            appContainer.authModel.currentSession()
         }
         isAuthReady = true
     }
@@ -156,23 +152,18 @@ private fun AppNavigation(
     }
 
     val authSession by remember(appContainer) {
-        appContainer.authRepository.observeAuthSession()
+        appContainer.authModel.observeAuthSession()
     }.collectAsStateWithLifecycle(initialValue = initialSession)
 
     val activeSession = authSession
     if (activeSession == null) {
-        val authViewModel: AuthViewModel = viewModel(
-            key = "auth_vm",
-            factory = viewModelFactory {
-                initializer {
-                    AuthViewModel(
-                        authRepository = appContainer.authRepository,
-                        credentialManager = appContainer.credentialManager
-                    )
-                }
-            }
-        )
-        AuthScreen(viewModel = authViewModel)
+        val authController = rememberMvcController("auth_ctrl") {
+            AuthController(
+                authModel = appContainer.authModel,
+                credentialManager = appContainer.credentialManager
+            )
+        }
+        AuthScreen(controller = authController)
     } else {
         key(activeSession.uid) {
             AuthenticatedPortalGate(
@@ -204,25 +195,15 @@ private fun AuthenticatedPortalGate(
     pendingTab: PortalTab?,
     onConsumedPendingTab: () -> Unit
 ) {
-    val onboardingViewModel: OnboardingViewModel = viewModel(
-        key = "onboarding_${session.uid}",
-        factory = viewModelFactory {
-            initializer {
-                OnboardingViewModel(
-                    session = session,
-                    authRepository = appContainer.authRepository,
-                    userProfileRepository = appContainer.userProfileRepository,
-                    catalogRepository = appContainer.catalogRepository,
-                    submitEnrollmentUseCase = appContainer.submitEnrollmentUseCase,
-                    claimStudentRosterUseCase = appContainer.claimStudentRosterUseCase,
-                    bootstrapAcademicDataUseCase = appContainer.bootstrapAcademicDataUseCase
-                )
-            }
-        }
-    )
+    val onboardingController = rememberMvcController("onboarding_${session.uid}") {
+        OnboardingController(
+            session = session,
+            model = appContainer.onboardingModel
+        )
+    }
 
-    val gateState by onboardingViewModel.gateState.collectAsStateWithLifecycle()
-    val formState by onboardingViewModel.formState.collectAsStateWithLifecycle()
+    val gateState by onboardingController.gateState.collectAsStateWithLifecycle()
+    val formState by onboardingController.formState.collectAsStateWithLifecycle()
 
     when (val state = gateState) {
         is UiState.Loading -> {
@@ -245,62 +226,24 @@ private fun AuthenticatedPortalGate(
                 profile == null || formState.isEditingAffiliation -> {
                     EnrollmentOnboardingScreen(
                         data = state.data,
-                        viewModel = onboardingViewModel,
+                        controller = onboardingController,
                         showCancelButton = profile != null,
-                        onCancel = { onboardingViewModel.cancelEditingAffiliation() }
+                        onCancel = { onboardingController.cancelEditingAffiliation() }
                     )
                 }
                 !profile.isApproved -> {
                     VerificationPendingScreen(
                         profile = profile,
                         catalogData = state.data,
-                        onEditAffiliation = { onboardingViewModel.startEditingAffiliation() },
-                        onSignOut = { onboardingViewModel.signOut() }
+                        onEditAffiliation = { onboardingController.startEditingAffiliation() },
+                        onSignOut = { onboardingController.signOut() }
                     )
                 }
                 else -> {
-                    val mainViewModel: MainPortalViewModel = viewModel(
-                        key = "portal_${profile.uid}_${profile.role.name}",
-                        factory = viewModelFactory {
-                            initializer {
-                                MainPortalViewModel(
-                                    initialProfile = profile,
-                                    authRepository = appContainer.authRepository,
-                                    catalogRepository = appContainer.catalogRepository,
-                                    userProfileRepository = appContainer.userProfileRepository,
-                                    postRepository = appContainer.postRepository,
-                                    notificationRepository = appContainer.notificationRepository,
-                                    auditLogRepository = appContainer.auditLogRepository,
-                                    scheduleRepository = appContainer.scheduleRepository,
-                                    regulationRepository = appContainer.regulationRepository,
-                                    taskRepository = appContainer.taskRepository,
-                                    rosterAndImportRepository = appContainer.rosterAndImportRepository,
-                                    cloudStorageRepository = appContainer.cloudStorageRepository,
-                                    saveAcademicPostUseCase = appContainer.saveAcademicPostUseCase,
-                                    changePostStatusUseCase = appContainer.changePostStatusUseCase,
-                                    toggleAnnouncementPinUseCase = appContainer.toggleAnnouncementPinUseCase,
-                                    reviewStudentEnrollmentUseCase = appContainer.reviewStudentEnrollmentUseCase,
-                                    assignDepartmentRoleUseCase = appContainer.assignDepartmentRoleUseCase,
-                                    saveCourseScheduleUseCase = appContainer.saveCourseScheduleUseCase,
-                                    deleteCourseScheduleUseCase = appContainer.deleteCourseScheduleUseCase,
-                                    saveRegulationUseCase = appContainer.saveRegulationUseCase,
-                                    deleteRegulationUseCase = appContainer.deleteRegulationUseCase,
-                                    saveAcademicTaskUseCase = appContainer.saveAcademicTaskUseCase,
-                                    deleteAcademicTaskUseCase = appContainer.deleteAcademicTaskUseCase,
-                                    toggleTaskCompletionUseCase = appContainer.toggleTaskCompletionUseCase,
-                                    saveStudyGroupUseCase = appContainer.saveStudyGroupUseCase,
-                                    commitStudentRosterImportUseCase = appContainer.commitStudentRosterImportUseCase,
-                                    commitScheduleImportWithNotificationUseCase = appContainer.commitScheduleImportWithNotificationUseCase,
-                                    submitAffiliationChangeRequestUseCase = appContainer.submitAffiliationChangeRequestUseCase,
-                                    reviewAffiliationChangeRequestUseCase = appContainer.reviewAffiliationChangeRequestUseCase,
-                                    recordRegulationOpenedUseCase = appContainer.recordRegulationOpenedUseCase
-                                )
-                            }
-                        }
-                    )
                     MainPortalHost(
                         session = session,
-                        viewModel = mainViewModel,
+                        initialProfile = profile,
+                        appContainer = appContainer,
                         initialPostIdToOpen = pendingPostId,
                         onConsumedInitialPost = onConsumedPendingPost,
                         initialTaskIdToOpen = pendingTaskId,

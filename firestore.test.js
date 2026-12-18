@@ -2926,6 +2926,200 @@ test("storage.rules covers university posts, department paths, and preserves zer
   assert.equal(storageRules.includes("currentUserData().role"), false);
 });
 
+test("Schedule exceptions (makeup lectures & temporary changes) enforce zero-trust RBAC, course-scoped faculty access, and student audienceKey isolation", async () => {
+  await seedActorsAndCatalog();
+  const now = pastDate(5000);
+  const FACULTY_CS_UID = "faculty_cs_makeup";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("staff_roles").doc(FACULTY_CS_UID).set({
+      uid: FACULTY_CS_UID,
+      role: "FACULTY_MEMBER",
+      assignedDepartmentIds: ["dept_cs"],
+      assignedCourseCodes: ["CS201"],
+      active: true,
+      assignedByUid: ADMIN_UID,
+      updatedAt: now,
+    });
+    await db.collection("users").doc(FACULTY_CS_UID).set({
+      uid: FACULTY_CS_UID,
+      displayName: "د. طارق عضو هيئة التدريس",
+      studentNumber: "",
+      role: "FACULTY_MEMBER",
+      verificationStatus: "APPROVED",
+      collegeId: "col_eng",
+      departmentId: "dept_cs",
+      majorId: "major_ai",
+      academicYear: "ALL",
+      assignedDepartmentIds: ["dept_cs"],
+      assignedCourseCodes: ["CS201"],
+      notificationsEnabled: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const headCsDb = testEnv.authenticatedContext(HEAD_CS_UID).firestore();
+  const facultyCsDb = testEnv.authenticatedContext(FACULTY_CS_UID).firestore();
+  const csStudentDb = testEnv.authenticatedContext(STUDENT_CS_Y2_UID).firestore();
+  const isStudentDb = testEnv.authenticatedContext(STUDENT_IS_Y2_UID).firestore();
+  const tamperedHeadDb = testEnv.authenticatedContext(TAMPERED_HEAD_UID).firestore();
+
+  const makeupPayload = {
+    collegeId: "col_eng",
+    departmentId: "dept_cs",
+    majorId: "major_ai",
+    groupId: "",
+    academicYear: "YEAR_2",
+    audienceKey: "dept:dept_cs|major:major_ai|year:YEAR_2",
+    linkedScheduleId: "",
+    courseCode: "CS201",
+    courseName: "هياكل البيانات والخوارزميات",
+    instructorName: "د. طارق",
+    changeType: "MAKEUP_LECTURE",
+    status: "PUBLISHED",
+    deliveryMode: "IN_PERSON",
+    onlineMeetingUrl: "",
+    makeupRelation: "REPLACEMENT",
+    eventDateMillis: Date.now() + 86400000,
+    eventDateLabel: "2026-12-20",
+    dayOfWeek: "SUNDAY",
+    originalTimeRange: "08:30 - 10:00",
+    originalRoom: "قاعة 204",
+    newStartTime: "12:00",
+    newEndTime: "13:30",
+    newRoom: "مدرج الخوارزمي",
+    sessionType: "LECTURE",
+    reason: "تعويض محاضرة الأسبوع السابق بسبب الإجازة الرسمية.",
+    notifyAudience: true,
+    createdByUid: HEAD_CS_UID,
+    createdByName: "د. خالد رئيس القسم",
+    updatedByUid: HEAD_CS_UID,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // 1. Department head can create published makeup lecture, emit targeted SCHEDULE notification, record audit log, and toggle dept policy
+  await assertSucceeds(headCsDb.collection("schedule_exceptions").doc("exc_cs_1").set(makeupPayload));
+  await assertSucceeds(
+    headCsDb.collection("departments").doc("dept_cs").update({
+      requireScheduleChangeReason: true,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    headCsDb.collection("notifications").doc("notif_exc_1").set({
+      postId: "exc_cs_1",
+      title: "محاضرة تعويضية: هياكل البيانات والخوارزميات",
+      body: "CS201 • الأحد (2026-12-20) • الوقت: 12:00 - 13:30",
+      category: "SCHEDULE",
+      departmentId: "dept_cs",
+      groupId: "",
+      audienceKey: "dept:dept_cs|major:major_ai|year:YEAR_2",
+      createdByUid: HEAD_CS_UID,
+      createdAt: now,
+    })
+  );
+  await assertSucceeds(
+    headCsDb.collection("audit_logs").doc("log_exc_1").set({
+      action: "SCHEDULE_EXCEPTION_CREATED",
+      actorUid: HEAD_CS_UID,
+      actorName: "د. خالد رئيس القسم",
+      departmentId: "dept_cs",
+      targetType: "SCHEDULE_EXCEPTION",
+      targetId: "exc_cs_1",
+      summary: "تسجيل محاضرة تعويضية لمقرر CS201",
+      scope: "dept:dept_cs|major:major_ai|year:YEAR_2",
+      createdAt: now,
+    })
+  );
+
+  // 1b. Draft makeup lecture is readable by staff/faculty, hidden from students
+  await assertSucceeds(
+    headCsDb.collection("schedule_exceptions").doc("exc_cs_draft").set({
+      ...makeupPayload,
+      status: "DRAFT",
+      deliveryMode: "ONLINE",
+      onlineMeetingUrl: "https://meet.univ.edu/cs201-makeup",
+      newRoom: "عن بُعد",
+      reason: "",
+      notifyAudience: false,
+    })
+  );
+  await assertFails(csStudentDb.collection("schedule_exceptions").doc("exc_cs_draft").get());
+
+  // 2. Department head CANNOT create in another department; tampered user role CANNOT create
+  await assertFails(
+    headCsDb.collection("schedule_exceptions").doc("exc_is_denied").set({
+      ...makeupPayload,
+      departmentId: "dept_is",
+      audienceKey: "dept:dept_is|major:major_ai|year:YEAR_2",
+    })
+  );
+  await assertFails(
+    tamperedHeadDb.collection("schedule_exceptions").doc("exc_tampered").set({
+      ...makeupPayload,
+      createdByUid: TAMPERED_HEAD_UID,
+      updatedByUid: TAMPERED_HEAD_UID,
+    })
+  );
+
+  // 3. Faculty member CAN create/update temporary room change for assigned course CS201, DENIED for unassigned CS999
+  await assertSucceeds(
+    facultyCsDb.collection("schedule_exceptions").doc("exc_fac_cs201").set({
+      ...makeupPayload,
+      changeType: "ROOM_CHANGE",
+      newStartTime: "",
+      newEndTime: "",
+      newRoom: "قاعة 301",
+      reason: "صيانة طارئة في القاعة الأساسية.",
+      createdByUid: FACULTY_CS_UID,
+      createdByName: "د. طارق عضو هيئة التدريس",
+      updatedByUid: FACULTY_CS_UID,
+    })
+  );
+  await assertSucceeds(
+    facultyCsDb.collection("schedule_exceptions").doc("exc_fac_cs201").update({
+      newRoom: "قاعة 305",
+      updatedByUid: FACULTY_CS_UID,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    facultyCsDb.collection("schedule_exceptions").doc("exc_fac_cs999").set({
+      ...makeupPayload,
+      courseCode: "CS999",
+      createdByUid: FACULTY_CS_UID,
+      createdByName: "د. طارق عضو هيئة التدريس",
+      updatedByUid: FACULTY_CS_UID,
+    })
+  );
+
+  // 4. Approved CS Y2 student CAN read matching PUBLISHED exception, CANNOT read IS dept or create/delete
+  await assertSucceeds(csStudentDb.collection("schedule_exceptions").doc("exc_cs_1").get());
+  await assertFails(isStudentDb.collection("schedule_exceptions").doc("exc_cs_1").get());
+  await assertFails(
+    csStudentDb.collection("schedule_exceptions").doc("exc_stu_denied").set({
+      ...makeupPayload,
+      createdByUid: STUDENT_CS_Y2_UID,
+      updatedByUid: STUDENT_CS_Y2_UID,
+    })
+  );
+  await assertFails(headCsDb.collection("schedule_exceptions").doc("exc_cs_1").delete());
+
+  // 5. After head marks exception CANCELLED or COMPLETED, approved student can no longer read it as active
+  await assertSucceeds(
+    headCsDb.collection("schedule_exceptions").doc("exc_cs_1").update({
+      status: "CANCELLED",
+      updatedByUid: HEAD_CS_UID,
+      updatedAt: now,
+    })
+  );
+  await assertFails(csStudentDb.collection("schedule_exceptions").doc("exc_cs_1").get());
+});
+
+
 
 
 
