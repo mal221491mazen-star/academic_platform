@@ -1,5 +1,7 @@
 package com.example.core.roster
 
+import com.example.core.config.AcademicFunctionsClient
+import com.example.core.config.FunctionsCallResult
 import com.example.core.config.OperationType
 import com.example.core.config.handleFirestoreError
 import com.example.core.config.unwrapFirestoreError
@@ -72,7 +74,8 @@ interface RosterModel {
 
 class FirestoreRosterModel(
     private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth = Firebase.auth,
+    private val functionsClient: AcademicFunctionsClient? = null
 ) : RosterModel {
 
     private fun requireUserId(): String =
@@ -250,6 +253,50 @@ class FirestoreRosterModel(
             }
 
             if (cleanCode.isNotBlank()) {
+                when (val serverClaim = functionsClient?.claimStudentRosterEnrollment(
+                    studentNumber = cleanNo,
+                    activationCode = cleanCode,
+                    displayName = displayName.ifBlank { session.displayName }
+                )) {
+                    is FunctionsCallResult.Success -> {
+                        val claimed = serverClaim.value
+                        if (session.email.isNotBlank()) {
+                            runCatching {
+                                userRef.collection("private").document("contact").set(
+                                    mapOf("email" to session.email, "updatedAt" to FieldValue.serverTimestamp())
+                                ).await()
+                            }
+                        }
+                        val entry = StudentRosterEntry(
+                            studentNumber = cleanNo,
+                            fullName = displayName.ifBlank { session.displayName },
+                            collegeId = claimed.collegeId,
+                            departmentId = claimed.departmentId,
+                            majorId = claimed.majorId,
+                            groupId = claimed.groupId,
+                            academicYear = claimed.academicYear,
+                            boundUid = uid,
+                            verificationMethod = claimed.verificationMethod
+                        )
+                        return Result.success(
+                            RosterClaimOutcome.BoundSuccess(entry, claimed.verificationMethod)
+                        )
+                    }
+                    is FunctionsCallResult.Failure -> {
+                        val code = serverClaim.codeName?.uppercase().orEmpty()
+                        if (code in setOf("PERMISSION_DENIED", "ALREADY_EXISTS", "FAILED_PRECONDITION", "INVALID_ARGUMENT")) {
+                            val msg = when (code) {
+                                "ALREADY_EXISTS" -> "رمز التفعيل أو الرقم الجامعي مرتبط بحساب آخر مسبقًا."
+                                "FAILED_PRECONDITION" -> "سجل الطالب غير نشط حاليًا. راجع إدارة القسم."
+                                "PERMISSION_DENIED" -> "رمز التفعيل أو البريد الجامعي غير مطابق لسجل الكلية."
+                                else -> "بيانات التحقق غير صالحة. يرجى مراجعة الرقم الجامعي ورمز التفعيل."
+                            }
+                            return Result.success(RosterClaimOutcome.ConflictBlocked(msg))
+                        }
+                    }
+                    FunctionsCallResult.Unavailable, null -> Unit
+                }
+
                 val ticketHash = ImportSecurityHasher.buildActivationTicketKey(cleanNo, cleanCode)
                 val ticketRef = db.collection("student_activation_index").document(ticketHash)
                 val ticketSnap = try {

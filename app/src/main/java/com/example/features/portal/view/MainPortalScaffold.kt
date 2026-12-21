@@ -358,6 +358,15 @@ fun MainPortalHost(
         }
     }
 
+    LaunchedEffect(profile.uid, profile.notificationsEnabled) {
+        if (profile.uid.isNotBlank()) {
+            appContainer.fcmTokenModel.syncCurrentDeviceToken(
+                uid = profile.uid,
+                notificationsEnabled = profile.notificationsEnabled
+            )
+        }
+    }
+
     LaunchedEffect(notificationsState, profile.notificationsEnabled, hasNotificationPermission) {
         val list = (notificationsState as? UiState.Success)?.data
         if (list != null) {

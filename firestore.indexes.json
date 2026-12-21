@@ -73,6 +73,22 @@
         { "fieldPath": "status", "order": "ASCENDING" },
         { "fieldPath": "audienceKey", "order": "ASCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "users",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "departmentId", "order": "ASCENDING" },
+        { "fieldPath": "verificationStatus", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "users",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "assignedDepartmentIds", "arrayConfig": "CONTAINS" },
+        { "fieldPath": "verificationStatus", "order": "ASCENDING" }
+      ]
     }
   ],
   "fieldOverrides": []

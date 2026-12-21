@@ -91,7 +91,7 @@ class ProfileController(
 
     fun signOut() {
         controllerScope.launch {
-            profileModel.signOut()
+            profileModel.signOut(profileFlow.value.uid)
         }
     }
 

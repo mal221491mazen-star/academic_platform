@@ -1,6 +1,8 @@
 package com.example.core.identity
 
+import com.example.core.config.AcademicFunctionsClient
 import com.example.core.config.BootstrapConstants
+import com.example.core.config.FunctionsCallResult
 import com.example.core.config.OperationType
 import com.example.core.config.handleFirestoreError
 import com.example.core.config.unwrapFirestoreError
@@ -83,7 +85,8 @@ private data class TrustedStaffRoleSnapshot(
 
 class FirestoreUserProfileModel(
     private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth = Firebase.auth,
+    private val functionsClient: AcademicFunctionsClient? = null
 ) : UserProfileModel {
 
     private fun requireUserId(): String =
@@ -441,6 +444,12 @@ class FirestoreUserProfileModel(
         return try {
             val uid = requireUserId()
             check(uid == session.uid)
+            when (functionsClient?.bootstrapSystemAdmin()) {
+                is FunctionsCallResult.Success -> {
+                    runCatching { auth.currentUser?.getIdToken(true)?.await() }
+                }
+                else -> Unit
+            }
             val userRef = db.collection("users").document(uid)
             val snap = userRef.get().await()
             if (!snap.exists()) {
@@ -578,6 +587,22 @@ class FirestoreUserProfileModel(
             ) {
                 Timestamp(Date(delegationExpiresAtMillis))
             } else null
+
+            when (val serverRes = functionsClient?.assignAcademicRole(
+                targetUid = targetUid,
+                role = role,
+                verificationStatus = verificationStatus,
+                assignedDepartmentIds = cleanDeptIds,
+                assignedCourseCodes = cleanCourseCodes,
+                canManageDepartmentHeads = effectiveCanManageHeads,
+                canApproveStudents = effectiveCanApproveStudents,
+                canManageContentAndSchedules = effectiveCanManageContent,
+                delegationExpiresAtMillis = delegationExpiresAtMillis
+            )) {
+                is FunctionsCallResult.Success -> return Result.success(Unit)
+                is FunctionsCallResult.Failure -> return Result.failure(serverRes.error)
+                FunctionsCallResult.Unavailable, null -> Unit
+            }
 
             val batch = db.batch()
             val staffRoleRef = db.collection("staff_roles").document(targetUid)

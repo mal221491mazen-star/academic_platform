@@ -193,6 +193,42 @@ object AcademicNotificationHelper {
         prefs.edit().putStringSet("dispatched_ids_$uid", bounded).apply()
     }
 
+    fun isUserNotificationsEnabled(context: Context, uid: String): Boolean {
+        if (uid.isBlank()) return false
+        return context.getSharedPreferences(DISPATCH_PREFS, Context.MODE_PRIVATE)
+            .getBoolean("notifications_enabled_$uid", true)
+    }
+
+    fun setUserNotificationsEnabled(context: Context, uid: String, enabled: Boolean) {
+        if (uid.isBlank()) return
+        context.getSharedPreferences(DISPATCH_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("notifications_enabled_$uid", enabled)
+            .apply()
+    }
+
+    fun getLastFcmToken(context: Context, uid: String): String? {
+        if (uid.isBlank()) return null
+        return context.getSharedPreferences(DISPATCH_PREFS, Context.MODE_PRIVATE)
+            .getString("last_fcm_token_$uid", null)
+    }
+
+    fun saveLastFcmToken(context: Context, uid: String, token: String) {
+        if (uid.isBlank() || token.isBlank()) return
+        context.getSharedPreferences(DISPATCH_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString("last_fcm_token_$uid", token.trim())
+            .apply()
+    }
+
+    fun clearLastFcmToken(context: Context, uid: String) {
+        if (uid.isBlank()) return
+        context.getSharedPreferences(DISPATCH_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .remove("last_fcm_token_$uid")
+            .apply()
+    }
+
     fun isTaskRemindersEnabled(context: Context): Boolean {
         return context.getSharedPreferences(TASK_REMINDER_PREFS, Context.MODE_PRIVATE)
             .getBoolean(PREF_TASK_REMINDERS_ENABLED, true)

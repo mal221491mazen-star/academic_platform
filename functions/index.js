@@ -1,7 +1,9 @@
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
+const { onDocumentCreated } = require("firebase-functions/v2/firestore");
 const { initializeApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
 const { getFirestore, FieldValue, Timestamp } = require("firebase-admin/firestore");
+const { getMessaging } = require("firebase-admin/messaging");
 
 const app = initializeApp();
 const auth = getAuth(app);
@@ -324,12 +326,26 @@ exports.assignAcademicRole = onCall({ region: "us-central1" }, async (request) =
   };
 });
 
+function normalizeDigits(raw) {
+  return String(raw || "")
+    .replace(/[٠-٩]/g, (ch) => String(ch.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (ch) => String(ch.charCodeAt(0) - 0x06f0));
+}
+
+function buildActivationTicketKey(studentNumber, activationCode) {
+  const cleanNum = normalizeDigits(studentNumber).trim().toUpperCase();
+  const cleanCode = String(activationCode || "").trim();
+  if (!cleanNum || !cleanCode) return "";
+  return crypto.createHash("sha256").update(`${cleanNum}:${cleanCode}`).digest("hex");
+}
+
 /**
  * Trusted server-side 2FA Student Roster Binding:
  * Matches studentNumber against /student_roster/{studentNumber} and verifies either:
  *   1. Verified Google Auth email === roster.universityEmail, OR
- *   2. SHA-256(activationCode) === roster.activationCodeSha256
- * Refuses auto-binding when already bound to a different UID or missing 2nd factor.
+ *   2. SHA-256("${studentNumber}:${activationCode}") matches /student_activation_index/{ticketHash}
+ *      (unused) or roster.activationCodeSha256 (matching Android ImportSecurityHasher & firestore.rules).
+ * Atomically marks the activation ticket as used and prevents replay/hijacking.
  */
 exports.claimStudentRosterEnrollment = onCall({ region: "us-central1" }, async (request) => {
   if (!request.auth) {
@@ -337,14 +353,19 @@ exports.claimStudentRosterEnrollment = onCall({ region: "us-central1" }, async (
   }
   const { uid, token } = request.auth;
   const { studentNumber = "", activationCode = "", displayName = "" } = request.data || {};
-  const cleanNum = String(studentNumber).trim().toUpperCase();
+  const cleanNum = normalizeDigits(studentNumber).trim().toUpperCase();
+  const cleanCode = String(activationCode || "").trim();
   if (!VALID_ID_RE.test(cleanNum)) {
     throw new HttpsError("invalid-argument", "Invalid studentNumber.");
   }
 
   const rosterRef = db.collection("student_roster").doc(cleanNum);
+  const ticketHash = buildActivationTicketKey(cleanNum, cleanCode);
+  const ticketRef = ticketHash ? db.collection("student_activation_index").doc(ticketHash) : null;
+
   return db.runTransaction(async (tx) => {
     const snap = await tx.get(rosterRef);
+    const ticketSnap = ticketRef ? await tx.get(ticketRef) : null;
     if (!snap.exists) {
       throw new HttpsError("not-found", "Student number not found in approved roster.");
     }
@@ -364,10 +385,18 @@ exports.claimStudentRosterEnrollment = onCall({ region: "us-central1" }, async (
       Boolean(roster.universityEmail) &&
       verifiedEmail === String(roster.universityEmail).trim().toLowerCase();
 
-    const codeHash = String(activationCode).trim()
-      ? crypto.createHash("sha256").update(String(activationCode).trim()).digest("hex")
-      : "";
-    const codeMatches = Boolean(codeHash) && codeHash === roster.activationCodeSha256;
+    let ticketMatches = false;
+    if (ticketSnap && ticketSnap.exists) {
+      const ticket = ticketSnap.data() || {};
+      if (ticket.used === true || (ticket.boundUid && ticket.boundUid !== uid)) {
+        throw new HttpsError("already-exists", "Activation code has already been used.");
+      }
+      const ticketStudentNo = normalizeDigits(ticket.studentNumber).trim().toUpperCase();
+      ticketMatches = ticketStudentNo === cleanNum;
+    }
+
+    const codeMatches =
+      ticketMatches || (Boolean(ticketHash) && ticketHash === roster.activationCodeSha256);
 
     if (!emailMatches && !codeMatches) {
       throw new HttpsError(
@@ -377,11 +406,24 @@ exports.claimStudentRosterEnrollment = onCall({ region: "us-central1" }, async (
     }
 
     const method = emailMatches ? "EMAIL_MATCH" : "ACTIVATION_CODE";
-    tx.update(rosterRef, {
+    const rosterUpdate = {
       boundUid: uid,
       verificationMethod: method,
       updatedAt: FieldValue.serverTimestamp(),
-    });
+    };
+    if (method === "ACTIVATION_CODE" && ticketHash) {
+      rosterUpdate.lastClaimTicketHash = ticketHash;
+    }
+    tx.update(rosterRef, rosterUpdate);
+
+    if (ticketRef && ticketSnap && ticketSnap.exists && method === "ACTIVATION_CODE") {
+      tx.update(ticketRef, {
+        used: true,
+        boundUid: uid,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+
     tx.set(
       db.collection("users").doc(uid),
       {
@@ -396,7 +438,10 @@ exports.claimStudentRosterEnrollment = onCall({ region: "us-central1" }, async (
         groupId: roster.groupId,
         academicYear: roster.academicYear,
         assignedDepartmentIds: [],
+        assignedCourseCodes: [],
         canManageDepartmentHeads: false,
+        canApproveStudents: false,
+        canManageContentAndSchedules: false,
         rosterBound: true,
         notificationsEnabled: true,
         updatedAt: FieldValue.serverTimestamp(),
@@ -406,6 +451,7 @@ exports.claimStudentRosterEnrollment = onCall({ region: "us-central1" }, async (
     return {
       bound: true,
       verificationMethod: method,
+      collegeId: roster.collegeId,
       departmentId: roster.departmentId,
       majorId: roster.majorId,
       groupId: roster.groupId,
@@ -413,3 +459,211 @@ exports.claimStudentRosterEnrollment = onCall({ region: "us-central1" }, async (
     };
   });
 });
+
+const STAFF_ROLES = new Set(["SYSTEM_ADMIN", "DEAN", "DEPARTMENT_HEAD", "FACULTY_MEMBER"]);
+const STALE_FCM_ERROR_CODES = new Set([
+  "messaging/registration-token-not-registered",
+  "messaging/invalid-registration-token",
+]);
+
+function buildStudentAudienceKeys(user) {
+  const dept = typeof user.departmentId === "string" ? user.departmentId.trim() : "";
+  if (!dept) return [];
+  const major = typeof user.majorId === "string" ? user.majorId.trim() : "";
+  const grp = typeof user.groupId === "string" ? user.groupId.trim() : "";
+  const yr = typeof user.academicYear === "string" && user.academicYear.trim()
+    ? user.academicYear.trim()
+    : "ALL";
+  const keys = new Set([
+    "UNIVERSITY",
+    `dept:${dept}`,
+    `dept:${dept}|year:${yr}`,
+  ]);
+  if (major) {
+    keys.add(`dept:${dept}|major:${major}`);
+    keys.add(`dept:${dept}|major:${major}|year:${yr}`);
+  }
+  if (grp) {
+    keys.add(`dept:${dept}|group:${grp}`);
+    keys.add(`dept:${dept}|group:${grp}|year:${yr}`);
+    if (major) {
+      keys.add(`dept:${dept}|major:${major}|group:${grp}`);
+      keys.add(`dept:${dept}|major:${major}|group:${grp}|year:${yr}`);
+    }
+  }
+  return Array.from(keys);
+}
+
+function buildOpenTabForCategory(category) {
+  switch (category) {
+    case "TASK":
+      return "TASKS";
+    case "SCHEDULE":
+      return "SCHEDULE";
+    case "REGULATION":
+      return "REGULATIONS";
+    default:
+      return "";
+  }
+}
+
+async function resolvePushRecipientUids(notification) {
+  const audienceKey = typeof notification.audienceKey === "string"
+    ? notification.audienceKey.trim()
+    : "";
+  const departmentId = typeof notification.departmentId === "string"
+    ? notification.departmentId.trim()
+    : "";
+  const createdByUid = typeof notification.createdByUid === "string"
+    ? notification.createdByUid.trim()
+    : "";
+
+  const usersByUid = new Map();
+  if (audienceKey === "UNIVERSITY") {
+    const snap = await db.collection("users")
+      .where("verificationStatus", "==", "APPROVED")
+      .get();
+    snap.forEach((doc) => usersByUid.set(doc.id, doc.data()));
+  } else if (departmentId) {
+    const [deptUsersSnap, assignedStaffSnap] = await Promise.all([
+      db.collection("users")
+        .where("departmentId", "==", departmentId)
+        .where("verificationStatus", "==", "APPROVED")
+        .get(),
+      db.collection("users")
+        .where("assignedDepartmentIds", "array-contains", departmentId)
+        .where("verificationStatus", "==", "APPROVED")
+        .get(),
+    ]);
+    deptUsersSnap.forEach((doc) => usersByUid.set(doc.id, doc.data()));
+    assignedStaffSnap.forEach((doc) => usersByUid.set(doc.id, doc.data()));
+  }
+
+  const recipientUids = [];
+  usersByUid.forEach((user, uid) => {
+    if (!uid || uid === createdByUid) return;
+    if (user.notificationsEnabled === false) return;
+    const isStaffOrFaculty = STAFF_ROLES.has(user.role);
+    if (audienceKey === "UNIVERSITY") {
+      recipientUids.push(uid);
+      return;
+    }
+    if (isStaffOrFaculty) {
+      const assigned = Array.isArray(user.assignedDepartmentIds)
+        ? user.assignedDepartmentIds
+        : [];
+      if (assigned.includes(departmentId)) {
+        recipientUids.push(uid);
+      }
+      return;
+    }
+    const keys = buildStudentAudienceKeys(user);
+    if (keys.includes(audienceKey)) {
+      recipientUids.push(uid);
+    }
+  });
+  return recipientUids;
+}
+
+/**
+ * Background FCM push fan-out triggered whenever an authorized announcement, task,
+ * or schedule exception notification document is created in the named Firestore database.
+ */
+exports.sendTargetedPushNotification = onDocumentCreated(
+  {
+    document: "notifications/{notificationId}",
+    database: DATABASE_ID,
+    region: "us-central1",
+  },
+  async (event) => {
+    const snap = event.data;
+    if (!snap) return;
+    const notification = snap.data() || {};
+    const notificationId = event.params.notificationId;
+
+    const title = String(notification.title || "").trim() || "تنبيه أكاديمي جديد";
+    const body = String(notification.body || "").trim() || title;
+    const category = String(notification.category || "ANNOUNCEMENT").trim();
+    const postId = String(notification.postId || "").trim();
+    const departmentId = String(notification.departmentId || "").trim();
+    const audienceKey = String(notification.audienceKey || "").trim();
+
+    const recipientUids = await resolvePushRecipientUids(notification);
+    if (recipientUids.length === 0) return;
+
+    const tokenEntries = [];
+    const seenTokens = new Set();
+    for (let i = 0; i < recipientUids.length; i += 25) {
+      const uidSlice = recipientUids.slice(i, i + 25);
+      const tokenSnaps = await Promise.all(
+        uidSlice.map((uid) =>
+          db.collection("users").doc(uid).collection("fcm_tokens").get()
+        )
+      );
+      tokenSnaps.forEach((colSnap) => {
+        colSnap.forEach((doc) => {
+          const token = String(doc.get("token") || "").trim();
+          if (token.length >= 20 && token.length <= 512 && !seenTokens.has(token)) {
+            seenTokens.add(token);
+            tokenEntries.push({ token, ref: doc.ref });
+          }
+        });
+      });
+    }
+
+    if (tokenEntries.length === 0) return;
+
+    const dataPayload = {
+      extra_notification_id: String(notificationId),
+      extra_post_id: postId,
+      category,
+      departmentId,
+      audienceKey,
+      title,
+      body,
+    };
+    if (category === "TASK" && postId) {
+      dataPayload.extra_task_id = postId;
+    }
+    const openTab = buildOpenTabForCategory(category);
+    if (openTab) {
+      dataPayload.extra_open_tab = openTab;
+    }
+
+    const messaging = getMessaging(app);
+    const staleRefs = [];
+    let successCount = 0;
+    let failureCount = 0;
+
+    for (let i = 0; i < tokenEntries.length; i += 500) {
+      const batchEntries = tokenEntries.slice(i, i + 500);
+      const response = await messaging.sendEachForMulticast({
+        tokens: batchEntries.map((item) => item.token),
+        notification: { title, body },
+        data: dataPayload,
+        android: {
+          priority: "high",
+          notification: {
+            channelId: "academic_department_alerts",
+            icon: "ic_notification_academic",
+          },
+        },
+      });
+      successCount += response.successCount;
+      failureCount += response.failureCount;
+      response.responses.forEach((res, idx) => {
+        if (!res.success && res.error && STALE_FCM_ERROR_CODES.has(res.error.code)) {
+          staleRefs.push(batchEntries[idx].ref);
+        }
+      });
+    }
+
+    if (staleRefs.length > 0) {
+      await Promise.allSettled(staleRefs.map((ref) => ref.delete()));
+    }
+
+    console.log(
+      `sendTargetedPushNotification(${notificationId}): recipients=${recipientUids.length}, tokens=${tokenEntries.length}, sent=${successCount}, failed=${failureCount}, pruned=${staleRefs.length}`
+    );
+  }
+);

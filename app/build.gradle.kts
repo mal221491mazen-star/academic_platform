@@ -109,6 +109,8 @@ dependencies {
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
   implementation(libs.firebase.firestore)
+  implementation(libs.firebase.functions)
+  implementation(libs.firebase.messaging)
   implementation(libs.firebase.storage)
 
   // Firebase Auth and Google Sign-In via Credential Manager:

@@ -6,6 +6,7 @@ import com.example.core.model.AcademicYear
 import com.example.core.model.AffiliationChangeRequest
 import com.example.core.model.AffiliationRequestStatus
 import com.example.core.model.UserProfile
+import com.example.core.notifications.FcmTokenModel
 import com.example.core.roster.RosterModel
 import com.example.features.auth.model.AuthModel
 import kotlinx.coroutines.flow.Flow
@@ -23,21 +24,27 @@ interface ProfileModel {
         requestedAcademicYear: AcademicYear,
         reason: String
     ): Result<String>
-    suspend fun signOut(): Result<Unit>
+    suspend fun signOut(uid: String = ""): Result<Unit>
 }
 
 class FirestoreProfileModel(
     private val authModel: AuthModel,
     private val userProfileModel: UserProfileModel,
     private val rosterModel: RosterModel,
-    private val auditModel: AuditModel
+    private val auditModel: AuditModel,
+    private val fcmTokenModel: FcmTokenModel? = null
 ) : ProfileModel {
 
     override fun observeMyAffiliationChangeRequests(uid: String): Flow<List<AffiliationChangeRequest>> =
         rosterModel.observeMyAffiliationChangeRequests(uid)
 
-    override suspend fun updateNotificationsEnabled(uid: String, enabled: Boolean): Result<Unit> =
-        userProfileModel.updateNotificationsEnabled(uid, enabled)
+    override suspend fun updateNotificationsEnabled(uid: String, enabled: Boolean): Result<Unit> {
+        val res = userProfileModel.updateNotificationsEnabled(uid, enabled)
+        if (res.isSuccess) {
+            fcmTokenModel?.syncCurrentDeviceToken(uid, enabled)
+        }
+        return res
+    }
 
     override suspend fun submitAffiliationChangeRequest(
         actor: UserProfile,
@@ -90,5 +97,10 @@ class FirestoreProfileModel(
         return res
     }
 
-    override suspend fun signOut(): Result<Unit> = authModel.signOut()
+    override suspend fun signOut(uid: String): Result<Unit> {
+        if (uid.isNotBlank()) {
+            runCatching { fcmTokenModel?.unregisterCurrentDeviceToken(uid) }
+        }
+        return authModel.signOut()
+    }
 }

@@ -497,6 +497,13 @@ service cloud.firestore {
       return data.readAt is timestamp && data.readAt <= request.time;
     }
 
+    function isValidFcmToken(data) {
+      return data.token is string &&
+             data.token.size() >= 20 && data.token.size() <= 512 &&
+             data.platform == 'ANDROID' &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     function isValidPostAttachments(atts) {
       return atts is list && atts.size() <= 5 &&
              (atts.size() <= 0 || isValidAttachment(atts[0])) &&
@@ -1096,6 +1103,15 @@ service cloud.firestore {
                                  incoming().keys().hasOnly(['taskId', 'completedAt']) &&
                                  isValidCompletedTaskMarker(incoming(), taskId);
         allow delete: if isOwner(userId) && isValidId(taskId);
+      }
+
+      match /fcm_tokens/{tokenHash} {
+        allow get, list: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidId(tokenHash) &&
+                                 incoming().keys().hasAll(['token', 'platform', 'updatedAt']) &&
+                                 incoming().keys().hasOnly(['token', 'platform', 'updatedAt']) &&
+                                 isValidFcmToken(incoming());
+        allow delete: if isOwner(userId) && isValidId(tokenHash);
       }
     }
 

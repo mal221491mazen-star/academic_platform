@@ -4,6 +4,7 @@ import com.example.core.catalog.DefaultAcademicCatalog
 import com.example.core.config.APP_CHECK_DEBUG_SECRET_KEY
 import com.example.core.config.APP_CHECK_DEBUG_TOKEN_EXTRA
 import com.example.core.config.APP_CHECK_RECAPTCHA_SITE_KEY_RES
+import com.example.core.config.FunctionsFallbackPolicy
 import com.example.core.config.debugStoreNameForPersistenceKey
 import com.example.core.model.AcademicPost
 import com.example.core.model.AcademicPostScope
@@ -11,13 +12,17 @@ import com.example.core.model.AcademicYear
 import com.example.core.model.Department
 import com.example.core.model.Major
 import com.example.core.model.PostAttachment
+import com.example.core.model.PostCategory
 import com.example.core.model.RegulationScope
 import com.example.core.model.StudentRosterEntry
 import com.example.core.model.StudyGroup
+import com.example.core.model.TargetedNotification
 import com.example.core.model.UserProfile
 import com.example.core.model.UserRole
 import com.example.core.model.VerificationStatus
 import com.example.core.model.WeekdayArabic
+import com.example.core.notifications.AcademicNotificationHelper
+import com.example.core.notifications.FcmPayloadHelper
 import com.example.core.notifications.TaskReminderItem
 import com.example.core.notifications.TaskReminderSnapshotCodec
 import com.example.core.spreadsheet.ImportSecurityHasher
@@ -871,5 +876,63 @@ class AcademicImportAndRbacTest {
         val later = TaskReminderSnapshotCodec.decode(encoded, now + 25_000L)
         assertEquals(1, later.size)
         assertEquals("t_upcoming_2", later[0].id)
+    }
+
+    @Test
+    fun `fcm payload helper validates tokens hashes deterministic doc ids and round-trips deep links`() {
+        val sampleToken = "fcm_token_sample_1234567890_abcdefghijklmnopqrstuvwxyz"
+        assertTrue(FcmPayloadHelper.isValidToken(sampleToken))
+        assertFalse(FcmPayloadHelper.isValidToken("too_short"))
+        assertFalse(FcmPayloadHelper.isValidToken("contains whitespace 12345678901234567890"))
+
+        val docId1 = FcmPayloadHelper.tokenDocumentId(sampleToken)
+        val docId2 = FcmPayloadHelper.tokenDocumentId("  $sampleToken  ")
+        assertEquals(docId1, docId2)
+        assertEquals(64, docId1.length)
+        assertTrue(docId1.matches(Regex("^[a-f0-9]{64}$")))
+
+        val taskNotification = TargetedNotification(
+            id = "notif_task_1",
+            postId = "task_99",
+            title = "تكليف جديد",
+            body = "يرجى تسليم التقرير",
+            category = PostCategory.TASK,
+            departmentId = "dept_cs",
+            audienceKey = "dept:dept_cs|group:grp_a",
+            createdByUid = "head_1",
+            createdAtMillis = 12345L
+        )
+        val taskData = FcmPayloadHelper.buildFcmDataPayload(taskNotification)
+        assertEquals("task_99", taskData[AcademicNotificationHelper.EXTRA_TASK_ID])
+        assertEquals(AcademicNotificationHelper.TAB_TASKS, taskData[AcademicNotificationHelper.EXTRA_OPEN_TAB])
+        val parsedTask = FcmPayloadHelper.parseNotificationData(taskData)
+        assertEquals("notif_task_1", parsedTask?.id)
+        assertEquals("task_99", parsedTask?.postId)
+        assertEquals(PostCategory.TASK, parsedTask?.category)
+        assertEquals("تكليف جديد", parsedTask?.title)
+
+        val scheduleData = FcmPayloadHelper.buildFcmDataPayload(
+            taskNotification.copy(id = "notif_sched_1", postId = "exc_7", category = PostCategory.SCHEDULE)
+        )
+        assertEquals(AcademicNotificationHelper.TAB_SCHEDULE, scheduleData[AcademicNotificationHelper.EXTRA_OPEN_TAB])
+        assertEquals(null, scheduleData[AcademicNotificationHelper.EXTRA_TASK_ID])
+
+        val regulationData = FcmPayloadHelper.buildFcmDataPayload(
+            taskNotification.copy(id = "notif_reg_1", postId = "reg_3", category = PostCategory.REGULATION)
+        )
+        assertEquals(AcademicNotificationHelper.TAB_REGULATIONS, regulationData[AcademicNotificationHelper.EXTRA_OPEN_TAB])
+
+        // Missing notification ID everywhere returns null cleanly
+        assertEquals(null, FcmPayloadHelper.parseNotificationData(emptyMap()))
+    }
+
+    @Test
+    fun `functions fallback policy only falls back when callable is undeployed`() {
+        assertTrue(FunctionsFallbackPolicy.isFunctionUnavailable("UNIMPLEMENTED", "Function not implemented"))
+        assertTrue(FunctionsFallbackPolicy.isFunctionUnavailable("NOT_FOUND", "NOT_FOUND"))
+        assertFalse(FunctionsFallbackPolicy.isFunctionUnavailable("NOT_FOUND", "Student number not found in approved roster."))
+        assertFalse(FunctionsFallbackPolicy.isFunctionUnavailable("PERMISSION_DENIED", "Unauthorized"))
+        assertFalse(FunctionsFallbackPolicy.isFunctionUnavailable("ALREADY_EXISTS", "Already bound"))
+        assertFalse(FunctionsFallbackPolicy.isFunctionUnavailable("INVALID_ARGUMENT", "Bad payload"))
     }
 }

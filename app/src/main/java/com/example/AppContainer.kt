@@ -6,8 +6,12 @@ import com.example.core.audit.AuditModel
 import com.example.core.audit.FirestoreAuditModel
 import com.example.core.catalog.CatalogModel
 import com.example.core.catalog.FirestoreCatalogModel
+import com.example.core.config.AcademicFunctionsClient
+import com.example.core.config.FirebaseAcademicFunctionsClient
 import com.example.core.identity.FirestoreUserProfileModel
 import com.example.core.identity.UserProfileModel
+import com.example.core.notifications.FcmTokenModel
+import com.example.core.notifications.FirestoreFcmTokenModel
 import com.example.core.roster.FirestoreRosterModel
 import com.example.core.roster.RosterModel
 import com.example.core.storage.CloudStorageModel
@@ -63,12 +67,22 @@ class AppContainer(context: Context) {
         FirestoreCatalogModel(db = firestore)
     }
 
+    val academicFunctionsClient: AcademicFunctionsClient by lazy {
+        FirebaseAcademicFunctionsClient()
+    }
+
     val userProfileModel: UserProfileModel by lazy {
-        FirestoreUserProfileModel(db = firestore)
+        FirestoreUserProfileModel(
+            db = firestore,
+            functionsClient = academicFunctionsClient
+        )
     }
 
     val rosterModel: RosterModel by lazy {
-        FirestoreRosterModel(db = firestore)
+        FirestoreRosterModel(
+            db = firestore,
+            functionsClient = academicFunctionsClient
+        )
     }
 
     val authModel: AuthModel by lazy {
@@ -105,12 +119,20 @@ class AppContainer(context: Context) {
         )
     }
 
+    val fcmTokenModel: FcmTokenModel by lazy {
+        FirestoreFcmTokenModel(
+            appContext = appContext,
+            db = firestore
+        )
+    }
+
     val profileModel: ProfileModel by lazy {
         FirestoreProfileModel(
             authModel = authModel,
             userProfileModel = userProfileModel,
             rosterModel = rosterModel,
-            auditModel = auditModel
+            auditModel = auditModel,
+            fcmTokenModel = fcmTokenModel
         )
     }
 
