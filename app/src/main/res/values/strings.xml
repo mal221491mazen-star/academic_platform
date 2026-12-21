@@ -48,4 +48,25 @@
     <string name="admin_seed_sample_confirm">إضافة الأمثلة</string>
     <string name="admin_seed_sample_success">تمت تهيئة البيانات النموذجية للأقسام الفارغة بنجاح</string>
     <string name="admin_seed_sample_error">تعذر تهيئة البيانات النموذجية</string>
+
+    <!-- Offline cached files badge -->
+    <string name="offline_available_badge">متاح دون إنترنت</string>
+    <string name="offline_available_badge_cd">هذا الملف محفوظ محليًا ومتاح دون إنترنت</string>
+    <string name="regulation_view_pdf">عرض PDF</string>
+    <string name="regulation_downloading">جارٍ التنزيل</string>
+    <string name="regulation_downloaded">تم التنزيل</string>
+    <string name="regulation_download">تنزيل</string>
+
+    <!-- Schedule PDF & ICS export -->
+    <string name="schedule_export_pdf">تصدير PDF</string>
+    <string name="schedule_export_ics">تصدير للتقويم (.ics)</string>
+    <string name="schedule_export_pdf_cd">تصدير الجدول الأسبوعي بصيغة PDF</string>
+    <string name="schedule_export_ics_cd">تصدير الجدول الأسبوعي والتغييرات المؤقتة إلى ملف تقويم</string>
+    <string name="schedule_export_empty">لا توجد محاضرات معروضة للتصدير حاليًا</string>
+    <string name="schedule_export_pdf_success">تم حفظ جدول المحاضرات (%1$s) في %2$s</string>
+    <string name="schedule_export_pdf_error">تعذر تصدير الجدول بصيغة PDF</string>
+    <string name="schedule_export_ics_success">تم إنشاء ملف التقويم (%1$s) وحفظه في %2$s</string>
+    <string name="schedule_export_ics_error">تعذر تصدير ملف التقويم (.ics)</string>
+    <string name="schedule_export_share_title">مشاركة ملف التقويم أو إضافته للتطبيق</string>
+    <string name="schedule_export_open_error">لا يوجد تطبيق مثبت لفتح الملف (%1$s)</string>
 </resources>

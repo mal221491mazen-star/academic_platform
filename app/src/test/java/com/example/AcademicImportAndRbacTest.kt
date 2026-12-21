@@ -27,6 +27,7 @@ import com.example.core.notifications.TaskReminderItem
 import com.example.core.notifications.TaskReminderSnapshotCodec
 import com.example.core.spreadsheet.ImportSecurityHasher
 import com.example.core.spreadsheet.SpreadsheetParser
+import com.example.core.storage.OfflineCacheRegistry
 import com.example.core.storage.StoragePathResolver
 import com.example.features.governance.model.GovernancePolicy
 import com.example.features.governance.model.StudentImportRowStatus
@@ -34,9 +35,11 @@ import com.example.features.governance.model.StudentRosterImportAnalyzer
 import com.example.features.portal.model.GovernanceReportExporter
 import com.example.features.schedule.model.CourseScheduleEntry
 import com.example.features.schedule.model.MakeupRelationType
+import com.example.features.schedule.model.ScheduleCalendarExporter
 import com.example.features.schedule.model.ScheduleChangeStatus
 import com.example.features.schedule.model.ScheduleChangeType
 import com.example.features.schedule.model.ScheduleDeliveryMode
+import com.example.features.schedule.model.ScheduleException
 import com.example.features.schedule.model.ScheduleExceptionPolicy
 import com.example.features.schedule.model.ScheduleImportAnalyzer
 import com.example.features.schedule.model.ScheduleImportRowStatus
@@ -47,6 +50,8 @@ import com.example.features.tasks.model.TaskAttachmentPolicy
 import com.example.features.tasks.model.TaskPriority
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.file.Files
+import java.util.TimeZone
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
@@ -934,5 +939,133 @@ class AcademicImportAndRbacTest {
         assertFalse(FunctionsFallbackPolicy.isFunctionUnavailable("PERMISSION_DENIED", "Unauthorized"))
         assertFalse(FunctionsFallbackPolicy.isFunctionUnavailable("ALREADY_EXISTS", "Already bound"))
         assertFalse(FunctionsFallbackPolicy.isFunctionUnavailable("INVALID_ARGUMENT", "Bad payload"))
+    }
+
+    @Test
+    fun `ScheduleCalendarExporter generates RFC 5545 ICS with Arabic times RRULE and exceptions`() {
+        assertEquals(Pair(8, 30), ScheduleCalendarExporter.parseHourMinute("٨:٣٠ ص"))
+        assertEquals(Pair(14, 15), ScheduleCalendarExporter.parseHourMinute("2:15 PM"))
+        assertEquals(Pair(0, 0), ScheduleCalendarExporter.parseHourMinute("12:00 AM"))
+        assertEquals(Pair(12, 0), ScheduleCalendarExporter.parseHourMinute("12:00 م"))
+        assertEquals("a\\, b\\; c\\nd", ScheduleCalendarExporter.escapeIcsText("a, b; c\nd"))
+
+        val entry = CourseScheduleEntry(
+            id = "sched_1",
+            collegeId = "col_eng",
+            departmentId = "dept_cs",
+            majorId = "major_ai",
+            groupId = "grp_cs_a",
+            academicYear = AcademicYear.YEAR_2,
+            dayOfWeek = WeekdayArabic.SUNDAY,
+            startTime = "08:30",
+            endTime = "10:00",
+            courseCode = "CS201",
+            courseName = "هياكل البيانات, الخوارزميات",
+            instructorName = "د. طارق",
+            room = "قاعة 101; الدور الأول",
+            sessionType = SessionType.LECTURE,
+            academicTerm = "خريف 2026"
+        )
+        val onlineMakeup = ScheduleException(
+            id = "exc_makeup",
+            collegeId = "col_eng",
+            departmentId = "dept_cs",
+            majorId = "major_ai",
+            groupId = "grp_cs_a",
+            academicYear = AcademicYear.YEAR_2,
+            audienceKey = "dept:dept_cs|major:major_ai|group:grp_cs_a|year:YEAR_2",
+            courseCode = "CS201",
+            courseName = "هياكل البيانات",
+            instructorName = "د. طارق",
+            changeType = ScheduleChangeType.MAKEUP_LECTURE,
+            status = ScheduleChangeStatus.PUBLISHED,
+            deliveryMode = ScheduleDeliveryMode.ONLINE,
+            onlineMeetingUrl = "https://meet.google.com/abc-defg-hij",
+            eventDateMillis = 1_760_000_000_000L,
+            eventDateLabel = "2026-10-12",
+            dayOfWeek = WeekdayArabic.MONDAY,
+            newStartTime = "18:00",
+            newEndTime = "19:30",
+            reason = "تعويض محاضرة"
+        )
+        val cancelled = onlineMakeup.copy(
+            id = "exc_cancel",
+            changeType = ScheduleChangeType.CANCELLATION,
+            status = ScheduleChangeStatus.CANCELLED,
+            deliveryMode = ScheduleDeliveryMode.IN_PERSON,
+            onlineMeetingUrl = "",
+            newRoom = "قاعة 101"
+        )
+        val draftHidden = onlineMakeup.copy(
+            id = "exc_draft",
+            status = ScheduleChangeStatus.DRAFT
+        )
+
+        val ics = ScheduleCalendarExporter.buildCalendarIcs(
+            entries = listOf(entry),
+            exceptions = listOf(onlineMakeup, cancelled, draftHidden),
+            calendarName = "جدول علوم الحاسوب",
+            referenceMillis = 1_760_000_000_000L,
+            timeZone = TimeZone.getTimeZone("UTC"),
+            weeklyRepeatCount = 14
+        )
+
+        assertTrue(ics.startsWith("BEGIN:VCALENDAR\r\n"))
+        assertTrue(ics.trimEnd().endsWith("END:VCALENDAR"))
+        assertTrue(ics.contains("RRULE:FREQ=WEEKLY;COUNT=14;BYDAY=SU"))
+        assertTrue(ics.contains("SUMMARY:هياكل البيانات\\, الخوارزميات (CS201) - محاضرة"))
+        assertTrue(ics.contains("LOCATION:قاعة 101\\; الدور الأول"))
+        assertTrue(ics.contains("UID:exc-exc_makeup@academic-dept.local"))
+        assertTrue(ics.contains("URL:https://meet.google.com/abc-defg-hij"))
+        assertTrue(ics.contains("STATUS:CONFIRMED"))
+        assertTrue(ics.contains("UID:exc-exc_cancel@academic-dept.local"))
+        assertTrue(ics.contains("STATUS:CANCELLED"))
+        assertTrue(ics.contains("[ملغاة]"))
+        assertFalse(ics.contains("UID:exc-exc_draft@academic-dept.local"))
+    }
+
+    @Test
+    fun `OfflineCacheRegistry tracks non-empty cached regulations and attachments deterministically`() {
+        val tempDir = Files.createTempDirectory("offline_cache_test").toFile()
+        try {
+            val regFile = OfflineCacheRegistry.regulationCacheFile(
+                cacheRootDir = tempDir,
+                regulationId = "reg_42",
+                fileName = "دليل الطالب",
+                documentCode = "REG-42"
+            )
+            assertTrue(regFile.name.startsWith("reg_42_"))
+            assertTrue(regFile.name.endsWith(".pdf"))
+            assertFalse(
+                OfflineCacheRegistry.isRegulationCached(tempDir, "reg_42", "دليل الطالب", "REG-42")
+            )
+
+            regFile.parentFile?.mkdirs()
+            regFile.writeBytes(byteArrayOf()) // empty file must NOT count as cached
+            assertFalse(
+                OfflineCacheRegistry.isRegulationCached(tempDir, "reg_42", "دليل الطالب", "REG-42")
+            )
+
+            regFile.writeBytes(byteArrayOf(1, 2, 3, 4))
+            assertTrue(
+                OfflineCacheRegistry.isRegulationCached(tempDir, "reg_42", "دليل الطالب", "REG-42")
+            )
+
+            val url = "https://firebasestorage.googleapis.com/v0/b/demo/o/task_sheet.pdf?alt=media"
+            assertFalse(
+                OfflineCacheRegistry.isAttachmentCached(tempDir, "sheet.pdf", "application/pdf", "")
+            )
+            assertFalse(
+                OfflineCacheRegistry.isAttachmentCached(tempDir, "sheet.pdf", "application/pdf", url)
+            )
+            val attFile = OfflineCacheRegistry.attachmentCacheFile(tempDir, "sheet.pdf", "application/pdf", url)
+            attFile.parentFile?.mkdirs()
+            attFile.writeText("PDF-CONTENT")
+            assertTrue(
+                OfflineCacheRegistry.isAttachmentCached(tempDir, "sheet.pdf", "application/pdf", url)
+            )
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

@@ -28,16 +28,16 @@ object AttachmentFileManager {
         context: Context,
         attachment: PostAttachment
     ): Result<File> = withContext(Dispatchers.IO) {
+        val ref = attachment.urlOrReference.trim()
+        val targetFile = OfflineCacheRegistry.attachmentCacheFile(
+            cacheRootDir = context.cacheDir,
+            fileName = attachment.fileName,
+            mimeType = attachment.mimeType,
+            urlOrReference = ref
+        )
+        targetFile.parentFile?.mkdirs()
+
         runCatching {
-            val ref = attachment.urlOrReference.trim()
-            val cacheDir = File(context.cacheDir, "attachments").apply { mkdirs() }
-            val seed = (ref.hashCode().toUInt()).toString(16)
-            val safeName = StoragePathResolver.sanitizeAttachmentFileName(
-                rawFileName = attachment.fileName,
-                mimeType = attachment.mimeType,
-                uniqueSeed = seed
-            )
-            val targetFile = File(cacheDir, safeName)
             when {
                 StoragePathResolver.isFirebaseStorageUrl(ref) -> {
                     FirebaseStorage.getInstance()
@@ -68,6 +68,12 @@ object AttachmentFileManager {
                 else -> throw IllegalStateException("لا يوجد مسار تنزيل صالح لهذا المرفق.")
             }
             targetFile
+        }.recoverCatching { err ->
+            if (OfflineCacheRegistry.isCachedNonEmpty(targetFile)) {
+                targetFile
+            } else {
+                throw err
+            }
         }
     }
 

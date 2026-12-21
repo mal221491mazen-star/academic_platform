@@ -66,6 +66,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -80,9 +81,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.core.model.AcademicPost
 import com.example.core.model.AcademicYear
 import com.example.core.model.Department
@@ -92,13 +95,17 @@ import com.example.core.model.RegulationScope
 import com.example.core.model.UploadProgressState
 import com.example.core.model.UserProfile
 import com.example.core.mvc.UiState
+import com.example.core.storage.OfflineCacheRegistry
 import com.example.core.ui.AcademicDropdownField
 import com.example.core.ui.AcademicPostCard
 import com.example.core.ui.EmptyAcademicState
 import com.example.core.ui.FlutterPillSearchBar
+import com.example.core.ui.OfflineAvailableBadge
 import com.example.core.ui.UploadProgressCard
 import com.example.features.regulations.model.RegulationDocument
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun RegulationsScreen(
@@ -160,6 +167,22 @@ fun RegulationsScreen(
 
     val allRegulations = remember(regulationsState) {
         (regulationsState as? UiState.Success)?.data.orEmpty()
+    }
+
+    LaunchedEffect(allRegulations, viewerTarget) {
+        val cachedMap = withContext(Dispatchers.IO) {
+            allRegulations.associate { doc ->
+                doc.id to OfflineCacheRegistry.isRegulationCached(
+                    cacheRootDir = context.cacheDir,
+                    regulationId = doc.id,
+                    fileName = doc.fileName,
+                    documentCode = doc.documentCode
+                )
+            }
+        }
+        cachedMap.forEach { (id, cached) ->
+            if (cached) downloadedIds[id] = true
+        }
     }
 
     val filteredRegulations = remember(allRegulations, selectedScope, selectedLevel, searchQuery) {
@@ -887,6 +910,9 @@ private fun RegulationPdfCard(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
+                        if (isDownloaded) {
+                            OfflineAvailableBadge(tagSuffix = "reg_${regulation.id}")
+                        }
                     }
 
                     Surface(
@@ -974,7 +1000,7 @@ private fun RegulationPdfCard(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("عرض PDF")
+                        Text(stringResource(R.string.regulation_view_pdf))
                     }
 
                     OutlinedButton(
@@ -994,15 +1020,15 @@ private fun RegulationPdfCard(
                         if (isDownloading) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("جارٍ التنزيل")
+                            Text(stringResource(R.string.regulation_downloading))
                         } else if (isDownloaded) {
                             Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("تم التنزيل")
+                            Text(stringResource(R.string.regulation_downloaded))
                         } else {
                             Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("تنزيل")
+                            Text(stringResource(R.string.regulation_download))
                         }
                     }
 

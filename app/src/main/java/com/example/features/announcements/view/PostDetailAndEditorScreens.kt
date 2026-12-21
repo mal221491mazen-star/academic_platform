@@ -62,9 +62,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -89,15 +91,19 @@ import com.example.core.model.StudyGroup
 import com.example.core.model.UploadProgressState
 import com.example.core.model.UserProfile
 import com.example.core.storage.AttachmentFileManager
+import com.example.core.storage.OfflineCacheRegistry
 import com.example.core.storage.StoragePathResolver
 import com.example.core.ui.AcademicDropdownField
 import com.example.core.ui.AnnouncementTypeBadge
 import com.example.core.ui.ArabicDateTimeFormatter
 import com.example.core.ui.CategoryBadge
+import com.example.core.ui.OfflineAvailableBadge
 import com.example.core.ui.PinnedAnnouncementBadge
 import com.example.core.ui.PostStatusChip
 import com.example.core.ui.UploadProgressCard
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -117,6 +123,20 @@ fun PostDetailScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     var downloadingAttachmentRef by remember { mutableStateOf<String?>(null) }
+    val cachedAttachmentRefs = remember { mutableStateMapOf<String, Boolean>() }
+    LaunchedEffect(post.attachments) {
+        val status = withContext(Dispatchers.IO) {
+            post.attachments.associate { att ->
+                att.urlOrReference to OfflineCacheRegistry.isAttachmentCached(
+                    cacheRootDir = context.cacheDir,
+                    fileName = att.fileName,
+                    mimeType = att.mimeType,
+                    urlOrReference = att.urlOrReference
+                )
+            }
+        }
+        status.forEach { (key, cached) -> cachedAttachmentRefs[key] = cached }
+    }
     val deptName = departments.firstOrNull { it.id == post.departmentId }?.nameAr ?: "القسم"
     val majorName = majors.firstOrNull { it.id == post.majorId }?.nameAr ?: "جميع التخصصات"
     val groupName = studyGroups.firstOrNull { it.id == post.groupId }?.nameAr
@@ -328,6 +348,7 @@ fun PostDetailScreen(
                                                     val res = AttachmentFileManager.ensureLocalAttachmentFile(context, attachment)
                                                     downloadingAttachmentRef = null
                                                     res.onSuccess { localFile ->
+                                                        cachedAttachmentRefs[attachment.urlOrReference] = true
                                                         AttachmentFileManager.openFileWithProvider(
                                                             context = context,
                                                             file = localFile,
@@ -374,6 +395,10 @@ fun PostDetailScreen(
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
+                                                if (cachedAttachmentRefs[attachment.urlOrReference] == true) {
+                                                    Spacer(modifier = Modifier.height(4.dp))
+                                                    OfflineAvailableBadge(tagSuffix = "post_att")
+                                                }
                                             }
                                         }
                                         if (isDownloadingThis) {

@@ -1128,7 +1128,8 @@ fun MainPortalHost(
                                 onUpdateScheduleExceptionStatus = scheduleController::updateScheduleExceptionStatus,
                                 onToggleDeptReasonPolicy = scheduleController::toggleDepartmentChangeReasonPolicy,
                                 onSeedSampleSchedule = scheduleController::seedSampleSchedule,
-                                onOpenSchedulePost = { activeDetailPost = it }
+                                onOpenSchedulePost = { activeDetailPost = it },
+                                onShowMessage = portalController::showFeedback
                             )
                             PortalTab.TASKS -> TasksScreen(
                                 profile = profile,

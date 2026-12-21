@@ -21,6 +21,7 @@ import android.text.TextPaint
 import androidx.core.content.FileProvider
 import androidx.core.content.res.ResourcesCompat
 import com.example.R
+import com.example.core.storage.OfflineCacheRegistry
 import com.example.core.storage.StoragePathResolver
 import com.example.features.regulations.model.RegulationDocument
 import com.google.firebase.storage.FirebaseStorage
@@ -48,22 +49,23 @@ object RegulationPdfManager {
             .build()
     }
 
-    private fun sanitizeFileName(raw: String, fallbackCode: String): String {
-        val base = raw.trim().ifBlank { "${fallbackCode.lowercase()}.pdf" }
-            .replace(Regex("[^a-zA-Z0-9._\\-]"), "_")
-        return if (base.endsWith(".pdf", ignoreCase = true)) base else "$base.pdf"
-    }
+    private fun sanitizeFileName(raw: String, fallbackCode: String): String =
+        OfflineCacheRegistry.sanitizeRegulationFileName(raw, fallbackCode)
 
     suspend fun ensureLocalPdfFile(
         context: Context,
         regulation: RegulationDocument,
         departmentName: String
     ): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
-            val cacheDir = File(context.cacheDir, "regulations").apply { mkdirs() }
-            val safeName = sanitizeFileName(regulation.fileName, regulation.documentCode)
-            val targetFile = File(cacheDir, "${regulation.id}_$safeName")
+        val targetFile = OfflineCacheRegistry.regulationCacheFile(
+            cacheRootDir = context.cacheDir,
+            regulationId = regulation.id,
+            fileName = regulation.fileName,
+            documentCode = regulation.documentCode
+        )
+        targetFile.parentFile?.mkdirs()
 
+        runCatching {
             val ref = regulation.pdfUrl.trim()
             when {
                 StoragePathResolver.isFirebaseStorageUrl(ref) -> {
@@ -102,6 +104,12 @@ object RegulationPdfManager {
                 }
             }
             targetFile
+        }.recoverCatching { err ->
+            if (OfflineCacheRegistry.isCachedNonEmpty(targetFile)) {
+                targetFile
+            } else {
+                throw err
+            }
         }
     }
 

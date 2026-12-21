@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FilterList
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Notes
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Science
@@ -74,11 +76,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,11 +90,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
+import kotlinx.coroutines.launch
 import com.example.core.model.AcademicPost
 import com.example.core.model.AcademicPostScope
 import com.example.core.model.AcademicYear
@@ -215,8 +225,12 @@ fun ScheduleScreen(
     onToggleDeptReasonPolicy: (String, Boolean) -> Unit = { _, _ -> },
     onSeedSampleSchedule: () -> Unit,
     onOpenSchedulePost: (AcademicPost) -> Unit,
+    onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    var isExportingSchedule by remember { mutableStateOf(false) }
     val canViewManagementScope = profile.isStaff || profile.isFacultyMember
     val activeDeptId = remember(profile, selectedManagementDeptId, departments) {
         when {
@@ -572,6 +586,152 @@ fun ScheduleScreen(
                         selectedMode = viewMode,
                         onSelectMode = { viewMode = it }
                     )
+                }
+
+                // Export weekly schedule (PDF & ICS calendar) — available to all users
+                item(key = "schedule_export_actions") {
+                    val exportPdfCd = stringResource(R.string.schedule_export_pdf_cd)
+                    val exportIcsCd = stringResource(R.string.schedule_export_ics_cd)
+                    val exportTitle = activeDept?.nameAr?.takeIf { it.isNotBlank() }?.let {
+                        "${stringResource(R.string.title_tab_schedule)} — $it"
+                    } ?: stringResource(R.string.title_tab_schedule)
+                    val exportSubtitle = buildList {
+                        if (selectedYear != AcademicYear.ALL) add(selectedYear.arabicLabel)
+                        selectedDay?.let { add(it.arabicLabel) }
+                    }.joinToString(" • ")
+
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        item {
+                            OutlinedButton(
+                                onClick = {
+                                    if (displayedEntries.isEmpty() && displayedCalendarExceptions.isEmpty()) {
+                                        onShowMessage(context.getString(R.string.schedule_export_empty))
+                                        return@OutlinedButton
+                                    }
+                                    isExportingSchedule = true
+                                    coroutineScope.launch {
+                                        ScheduleExportManager.exportSchedulePdf(
+                                            context = context,
+                                            title = exportTitle,
+                                            subtitle = exportSubtitle,
+                                            entries = displayedEntries,
+                                            exceptions = displayedCalendarExceptions
+                                        ).onSuccess { exported ->
+                                            onShowMessage(
+                                                context.getString(
+                                                    R.string.schedule_export_pdf_success,
+                                                    exported.fileName,
+                                                    exported.locationLabel
+                                                )
+                                            )
+                                            ScheduleExportManager.openExportedFile(
+                                                context = context,
+                                                file = exported,
+                                                mimeType = "application/pdf",
+                                                chooserTitle = context.getString(R.string.schedule_export_share_title),
+                                                onError = {
+                                                    onShowMessage(
+                                                        context.getString(
+                                                            R.string.schedule_export_open_error,
+                                                            exported.fileName
+                                                        )
+                                                    )
+                                                }
+                                            )
+                                        }.onFailure { err ->
+                                            onShowMessage(
+                                                err.message ?: context.getString(R.string.schedule_export_pdf_error)
+                                            )
+                                        }
+                                        isExportingSchedule = false
+                                    }
+                                },
+                                enabled = !isExportingSchedule,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .semantics { contentDescription = exportPdfCd }
+                                    .testTag("schedule_export_pdf_button")
+                            ) {
+                                if (isExportingSchedule) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Rounded.PictureAsPdf,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(stringResource(R.string.schedule_export_pdf))
+                            }
+                        }
+                        item {
+                            OutlinedButton(
+                                onClick = {
+                                    if (displayedEntries.isEmpty() && displayedCalendarExceptions.isEmpty()) {
+                                        onShowMessage(context.getString(R.string.schedule_export_empty))
+                                        return@OutlinedButton
+                                    }
+                                    isExportingSchedule = true
+                                    coroutineScope.launch {
+                                        ScheduleExportManager.exportScheduleIcs(
+                                            context = context,
+                                            title = exportTitle,
+                                            entries = displayedEntries,
+                                            exceptions = displayedCalendarExceptions
+                                        ).onSuccess { exported ->
+                                            onShowMessage(
+                                                context.getString(
+                                                    R.string.schedule_export_ics_success,
+                                                    exported.fileName,
+                                                    exported.locationLabel
+                                                )
+                                            )
+                                            ScheduleExportManager.openExportedFile(
+                                                context = context,
+                                                file = exported,
+                                                mimeType = "text/calendar",
+                                                chooserTitle = context.getString(R.string.schedule_export_share_title),
+                                                onError = {
+                                                    onShowMessage(
+                                                        context.getString(
+                                                            R.string.schedule_export_open_error,
+                                                            exported.fileName
+                                                        )
+                                                    )
+                                                }
+                                            )
+                                        }.onFailure { err ->
+                                            onShowMessage(
+                                                err.message ?: context.getString(R.string.schedule_export_ics_error)
+                                            )
+                                        }
+                                        isExportingSchedule = false
+                                    }
+                                },
+                                enabled = !isExportingSchedule,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .semantics { contentDescription = exportIcsCd }
+                                    .testTag("schedule_export_ics_button")
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Event,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(stringResource(R.string.schedule_export_ics))
+                            }
+                        }
+                    }
                 }
 
                 if (profile.canManageDepartment(activeDeptId)) {

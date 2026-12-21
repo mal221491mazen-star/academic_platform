@@ -74,9 +74,11 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -102,16 +104,20 @@ import com.example.core.model.StudyGroup
 import com.example.core.model.UploadProgressState
 import com.example.core.model.UserProfile
 import com.example.core.storage.AttachmentFileManager
+import com.example.core.storage.OfflineCacheRegistry
 import com.example.core.storage.StoragePathResolver
 import com.example.core.ui.AcademicDropdownField
 import com.example.core.ui.ArabicDateTimeFormatter
+import com.example.core.ui.OfflineAvailableBadge
 import com.example.core.ui.theme.StatusApprovedBg
 import com.example.core.ui.theme.StatusApprovedFg
 import com.example.features.tasks.model.AcademicTask
 import com.example.features.tasks.model.AcademicTaskType
 import com.example.features.tasks.model.TaskAttachmentPolicy
 import com.example.features.tasks.model.TaskPriority
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -131,7 +137,22 @@ fun TaskDetailBottomSheet(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     var downloadingRef by remember { mutableStateOf<String?>(null) }
+    val cachedRefs = remember { mutableStateMapOf<String, Boolean>() }
     val isOverdue = task.isOverdue()
+
+    LaunchedEffect(task.attachments) {
+        val status = withContext(Dispatchers.IO) {
+            task.attachments.associate { att ->
+                att.urlOrReference to OfflineCacheRegistry.isAttachmentCached(
+                    cacheRootDir = context.cacheDir,
+                    fileName = att.fileName,
+                    mimeType = att.mimeType,
+                    urlOrReference = att.urlOrReference
+                )
+            }
+        }
+        status.forEach { (key, cached) -> cachedRefs[key] = cached }
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface
@@ -261,6 +282,7 @@ fun TaskDetailBottomSheet(
                                             val res = AttachmentFileManager.ensureLocalAttachmentFile(context, attachment)
                                             downloadingRef = null
                                             res.onSuccess { localFile ->
+                                                cachedRefs[attachment.urlOrReference] = true
                                                 AttachmentFileManager.openFileWithProvider(
                                                     context = context,
                                                     file = localFile,
@@ -318,6 +340,10 @@ fun TaskDetailBottomSheet(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        if (cachedRefs[attachment.urlOrReference] == true) {
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            OfflineAvailableBadge(tagSuffix = "task_att_$index")
+                                        }
                                     }
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
