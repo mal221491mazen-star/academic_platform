@@ -1068,4 +1068,35 @@ class AcademicImportAndRbacTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `department head recognition requires approved status and assigned department scope`() {
+        assertTrue(csHead.isDepartmentHead)
+        assertTrue(csHead.canApproveStudentsIn("dept_cs"))
+        assertTrue(csHead.canManageDepartmentContentIn("dept_cs"))
+        assertFalse(csHead.canApproveStudentsIn("dept_is"))
+        assertFalse(csHead.canManageDepartmentContentIn("dept_is"))
+        assertFalse(csHead.canManageDepartmentHeadsIn("dept_cs"))
+
+        // Pending or suspended head profile must NOT gain department management access
+        val pendingHead = csHead.copy(verificationStatus = VerificationStatus.PENDING)
+        val suspendedHead = csHead.copy(verificationStatus = VerificationStatus.SUSPENDED)
+        assertFalse(pendingHead.isDepartmentHead)
+        assertFalse(pendingHead.canManageDepartmentContentIn("dept_cs"))
+        assertFalse(suspendedHead.isDepartmentHead)
+        assertFalse(suspendedHead.canApproveStudentsIn("dept_cs"))
+
+        // Faculty member can only manage assigned course codes in assigned departments
+        val faculty = csHead.copy(
+            uid = "fac_scope",
+            role = UserRole.FACULTY_MEMBER,
+            assignedDepartmentIds = listOf("dept_cs"),
+            assignedCourseCodes = listOf("CS201")
+        )
+        assertTrue(faculty.isFacultyMember)
+        assertTrue(faculty.canManageCourse("dept_cs", "cs201"))
+        assertFalse(faculty.canManageCourse("dept_cs", "CS999"))
+        assertFalse(faculty.canManageCourse("dept_is", "CS201"))
+        assertFalse(faculty.canApproveStudentsIn("dept_cs"))
+    }
 }

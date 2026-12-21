@@ -3119,6 +3119,72 @@ test("Schedule exceptions (makeup lectures & temporary changes) enforce zero-tru
   await assertFails(csStudentDb.collection("schedule_exceptions").doc("exc_cs_1").get());
 });
 
+test("FCM tokens enforce strict owner-only access and schema validation", async () => {
+  await seedActorsAndCatalog();
+  const now = pastDate(5000);
+  const tokenHash = "a".repeat(64);
+  const validToken = "fcm_valid_device_token_1234567890_abcdefghijklmnopqrstuvwxyz";
+
+  const ownerDb = testEnv.authenticatedContext(STUDENT_CS_Y2_UID, { email_verified: true }).firestore();
+  const otherDb = testEnv.authenticatedContext(STUDENT_IS_Y2_UID, { email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { email_verified: true, admin: true, role: "SYSTEM_ADMIN" }).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  const tokenRef = (db) => db.collection("users").doc(STUDENT_CS_Y2_UID).collection("fcm_tokens").doc(tokenHash);
+
+  // Owner can create, read, update, and delete a valid token document
+  await assertSucceeds(
+    tokenRef(ownerDb).set({
+      token: validToken,
+      platform: "ANDROID",
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(tokenRef(ownerDb).get());
+  await assertSucceeds(ownerDb.collection("users").doc(STUDENT_CS_Y2_UID).collection("fcm_tokens").get());
+  await assertSucceeds(
+    tokenRef(ownerDb).update({
+      token: validToken + "_refreshed",
+      platform: "ANDROID",
+      updatedAt: now,
+    })
+  );
+
+  // Unauthenticated users, other students, and even admins cannot read or mutate another user's FCM token
+  await assertFails(tokenRef(unauthDb).get());
+  await assertFails(tokenRef(otherDb).get());
+  await assertFails(otherDb.collection("users").doc(STUDENT_CS_Y2_UID).collection("fcm_tokens").get());
+  await assertFails(tokenRef(otherDb).delete());
+  await assertFails(tokenRef(adminDb).get());
+
+  // Schema enforcement: short token, invalid platform, or extra fields are denied
+  await assertFails(
+    tokenRef(ownerDb).set({
+      token: "too_short",
+      platform: "ANDROID",
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    tokenRef(ownerDb).set({
+      token: validToken,
+      platform: "WEB",
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    tokenRef(ownerDb).set({
+      token: validToken,
+      platform: "ANDROID",
+      updatedAt: now,
+      extraField: "disallowed",
+    })
+  );
+
+  // Owner can unregister token on sign-out
+  await assertSucceeds(tokenRef(ownerDb).delete());
+});
+
 
 
 
