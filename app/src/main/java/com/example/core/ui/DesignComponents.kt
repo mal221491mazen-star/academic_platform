@@ -53,6 +53,15 @@ import com.example.core.model.AnnouncementType
 import com.example.core.model.PostCategory
 import com.example.core.model.PostStatus
 import com.example.core.model.VerificationStatus
+import com.example.core.ui.theme.DarkStatusApprovedBg
+import com.example.core.ui.theme.DarkStatusApprovedFg
+import com.example.core.ui.theme.DarkStatusNeutralBg
+import com.example.core.ui.theme.DarkStatusNeutralFg
+import com.example.core.ui.theme.DarkStatusPendingBg
+import com.example.core.ui.theme.DarkStatusPendingFg
+import com.example.core.ui.theme.DarkStatusRejectedBg
+import com.example.core.ui.theme.DarkStatusRejectedFg
+import com.example.core.ui.theme.LocalIsDarkTheme
 import com.example.core.ui.theme.StatusApprovedBg
 import com.example.core.ui.theme.StatusApprovedFg
 import com.example.core.ui.theme.StatusNeutralBg
@@ -109,21 +118,25 @@ fun PostCategory.icon(): ImageVector = when (this) {
 }
 
 @Composable
-fun PostCategory.accentColor(): Color = when (this) {
-    PostCategory.ANNOUNCEMENT -> MaterialTheme.colorScheme.primary
-    PostCategory.SCHEDULE -> MaterialTheme.colorScheme.secondary
-    PostCategory.REGULATION -> StatusNeutralFg
-    PostCategory.DOCUMENT -> StatusApprovedFg
-    PostCategory.TASK -> MaterialTheme.colorScheme.tertiary
+fun PostCategory.accentColor(): Color {
+    val isDark = LocalIsDarkTheme.current
+    return when (this) {
+        PostCategory.ANNOUNCEMENT -> MaterialTheme.colorScheme.primary
+        PostCategory.SCHEDULE -> MaterialTheme.colorScheme.secondary
+        PostCategory.REGULATION -> if (isDark) DarkStatusNeutralFg else StatusNeutralFg
+        PostCategory.DOCUMENT -> if (isDark) DarkStatusApprovedFg else StatusApprovedFg
+        PostCategory.TASK -> MaterialTheme.colorScheme.tertiary
+    }
 }
 
 @Composable
 fun CategoryBadge(category: PostCategory, modifier: Modifier = Modifier) {
+    val isDark = LocalIsDarkTheme.current
     val (bg, fg) = when (category) {
         PostCategory.ANNOUNCEMENT -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
         PostCategory.SCHEDULE -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
-        PostCategory.REGULATION -> StatusNeutralBg to StatusNeutralFg
-        PostCategory.DOCUMENT -> StatusApprovedBg to StatusApprovedFg
+        PostCategory.REGULATION -> if (isDark) DarkStatusNeutralBg to DarkStatusNeutralFg else StatusNeutralBg to StatusNeutralFg
+        PostCategory.DOCUMENT -> if (isDark) DarkStatusApprovedBg to DarkStatusApprovedFg else StatusApprovedBg to StatusApprovedFg
         PostCategory.TASK -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
     }
     Surface(
@@ -162,10 +175,11 @@ fun AnnouncementType.icon(): ImageVector = when (this) {
 
 @Composable
 fun AnnouncementTypeBadge(type: AnnouncementType, modifier: Modifier = Modifier) {
+    val isDark = LocalIsDarkTheme.current
     val (bg, fg) = when (type) {
         AnnouncementType.GENERAL_NEWS -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
-        AnnouncementType.ACADEMIC_UPDATE -> StatusApprovedBg to StatusApprovedFg
-        AnnouncementType.URGENT -> StatusRejectedBg to StatusRejectedFg
+        AnnouncementType.ACADEMIC_UPDATE -> if (isDark) DarkStatusApprovedBg to DarkStatusApprovedFg else StatusApprovedBg to StatusApprovedFg
+        AnnouncementType.URGENT -> if (isDark) DarkStatusRejectedBg to DarkStatusRejectedFg else StatusRejectedBg to StatusRejectedFg
         AnnouncementType.EXAM_NOTICE -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
         AnnouncementType.EVENT -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
     }
@@ -226,21 +240,23 @@ fun PinnedAnnouncementBadge(modifier: Modifier = Modifier) {
 
 @Composable
 fun VerificationStatusChip(status: VerificationStatus, modifier: Modifier = Modifier) {
+    val isDark = LocalIsDarkTheme.current
     val (bg, fg) = when (status) {
-        VerificationStatus.APPROVED -> StatusApprovedBg to StatusApprovedFg
-        VerificationStatus.PENDING -> StatusPendingBg to StatusPendingFg
-        VerificationStatus.REJECTED, VerificationStatus.SUSPENDED -> StatusRejectedBg to StatusRejectedFg
+        VerificationStatus.APPROVED -> if (isDark) DarkStatusApprovedBg to DarkStatusApprovedFg else StatusApprovedBg to StatusApprovedFg
+        VerificationStatus.PENDING -> if (isDark) DarkStatusPendingBg to DarkStatusPendingFg else StatusPendingBg to StatusPendingFg
+        VerificationStatus.REJECTED, VerificationStatus.SUSPENDED -> if (isDark) DarkStatusRejectedBg to DarkStatusRejectedFg else StatusRejectedBg to StatusRejectedFg
     }
     StatusPill(label = status.arabicLabel, bg = bg, fg = fg, modifier = modifier)
 }
 
 @Composable
 fun PostStatusChip(status: PostStatus, modifier: Modifier = Modifier) {
+    val isDark = LocalIsDarkTheme.current
     val (bg, fg) = when (status) {
-        PostStatus.PUBLISHED -> StatusApprovedBg to StatusApprovedFg
-        PostStatus.DRAFT -> StatusPendingBg to StatusPendingFg
-        PostStatus.ARCHIVED -> StatusNeutralBg to StatusNeutralFg
-        PostStatus.WITHDRAWN -> StatusRejectedBg to StatusRejectedFg
+        PostStatus.PUBLISHED -> if (isDark) DarkStatusApprovedBg to DarkStatusApprovedFg else StatusApprovedBg to StatusApprovedFg
+        PostStatus.DRAFT -> if (isDark) DarkStatusPendingBg to DarkStatusPendingFg else StatusPendingBg to StatusPendingFg
+        PostStatus.ARCHIVED -> if (isDark) DarkStatusNeutralBg to DarkStatusNeutralFg else StatusNeutralBg to StatusNeutralFg
+        PostStatus.WITHDRAWN -> if (isDark) DarkStatusRejectedBg to DarkStatusRejectedFg else StatusRejectedBg to StatusRejectedFg
     }
     StatusPill(label = status.arabicLabel, bg = bg, fg = fg, modifier = modifier)
 }

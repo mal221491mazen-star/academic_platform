@@ -98,6 +98,11 @@ import com.example.core.notifications.TaskReminderItem
 import com.example.core.ui.ArabicDateTimeFormatter
 import com.example.core.ui.EmptyAcademicState
 import com.example.core.ui.FlutterPillSearchBar
+import com.example.core.ui.theme.DarkStatusApprovedBg
+import com.example.core.ui.theme.DarkStatusApprovedFg
+import com.example.core.ui.theme.DarkStatusPendingBg
+import com.example.core.ui.theme.DarkStatusPendingFg
+import com.example.core.ui.theme.LocalIsDarkTheme
 import com.example.core.ui.theme.StatusApprovedBg
 import com.example.core.ui.theme.StatusApprovedFg
 import com.example.core.ui.theme.StatusPendingBg
@@ -765,6 +770,9 @@ private fun Task24HourReminderCard(
     onRequestPermission: () -> Unit,
     onCheckAndNotifyNow: () -> Unit
 ) {
+    val isDark = LocalIsDarkTheme.current
+    val pendingBg = if (isDark) DarkStatusPendingBg else StatusPendingBg
+    val pendingFg = if (isDark) DarkStatusPendingFg else StatusPendingFg
     val effectiveEnabled = remindersEnabled && accountNotificationsEnabled
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -773,7 +781,7 @@ private fun Task24HourReminderCard(
         border = BorderStroke(
             width = 1.dp,
             color = if (dueWithin24hCount > 0 && effectiveEnabled) {
-                StatusPendingFg.copy(alpha = 0.4f)
+                pendingFg.copy(alpha = 0.45f)
             } else {
                 MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
             }
@@ -793,7 +801,7 @@ private fun Task24HourReminderCard(
             ) {
                 Surface(
                     color = if (effectiveEnabled) {
-                        if (dueWithin24hCount > 0) StatusPendingBg else MaterialTheme.colorScheme.primaryContainer
+                        if (dueWithin24hCount > 0) pendingBg else MaterialTheme.colorScheme.primaryContainer
                     } else {
                         MaterialTheme.colorScheme.surfaceVariant
                     },
@@ -805,7 +813,7 @@ private fun Task24HourReminderCard(
                             imageVector = if (effectiveEnabled) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
                             contentDescription = null,
                             tint = if (effectiveEnabled) {
-                                if (dueWithin24hCount > 0) StatusPendingFg else MaterialTheme.colorScheme.primary
+                                if (dueWithin24hCount > 0) pendingFg else MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },
@@ -1010,11 +1018,16 @@ private fun AcademicTaskCard(
     onToggleCompleted: () -> Unit,
     onClick: () -> Unit
 ) {
+    val isDark = LocalIsDarkTheme.current
+    val approvedBg = if (isDark) DarkStatusApprovedBg else StatusApprovedBg
+    val approvedFg = if (isDark) DarkStatusApprovedFg else StatusApprovedFg
+    val pendingBg = if (isDark) DarkStatusPendingBg else StatusPendingBg
+    val pendingFg = if (isDark) DarkStatusPendingFg else StatusPendingFg
     val isOverdue = task.isOverdue(nowMillis)
     val isUrgent = task.isUrgent(nowMillis)
     val accentColor by animateColorAsState(
         targetValue = when {
-            task.completed -> StatusApprovedFg
+            task.completed -> approvedFg
             isOverdue -> MaterialTheme.colorScheme.error
             isUrgent || task.priority == TaskPriority.HIGH -> MaterialTheme.colorScheme.tertiary
             else -> MaterialTheme.colorScheme.primary
@@ -1034,7 +1047,7 @@ private fun AcademicTaskCard(
         shape = RoundedCornerShape(18.dp),
         border = BorderStroke(
             1.dp,
-            if (task.completed) StatusApprovedFg.copy(alpha = 0.35f)
+            if (task.completed) approvedFg.copy(alpha = 0.4f)
             else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
         ),
         modifier = Modifier
@@ -1100,9 +1113,9 @@ private fun AcademicTaskCard(
                     Spacer(modifier = Modifier.width(6.dp))
 
                     val (badgeBg, badgeFg, badgeText) = when {
-                        task.completed -> Triple(StatusApprovedBg, StatusApprovedFg, "مكتملة")
+                        task.completed -> Triple(approvedBg, approvedFg, "مكتملة")
                         isOverdue -> Triple(MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer, "متأخرة")
-                        isUrgent -> Triple(StatusPendingBg, StatusPendingFg, ArabicDateTimeFormatter.formatRelativeDue(task.dueAtMillis))
+                        isUrgent -> Triple(pendingBg, pendingFg, ArabicDateTimeFormatter.formatRelativeDue(task.dueAtMillis))
                         else -> Triple(MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer, ArabicDateTimeFormatter.formatRelativeDue(task.dueAtMillis))
                     }
                     Surface(color = badgeBg, shape = RoundedCornerShape(50)) {
@@ -1124,10 +1137,10 @@ private fun AcademicTaskCard(
                     Surface(
                         onClick = onToggleCompleted,
                         shape = CircleShape,
-                        color = if (task.completed) StatusApprovedBg else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        color = if (task.completed) approvedBg else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
                         border = BorderStroke(
                             1.5.dp,
-                            if (task.completed) StatusApprovedFg else MaterialTheme.colorScheme.outline
+                            if (task.completed) approvedFg else MaterialTheme.colorScheme.outline
                         ),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
@@ -1138,7 +1151,7 @@ private fun AcademicTaskCard(
                             Icon(
                                 imageVector = if (task.completed) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
                                 contentDescription = if (task.completed) "إلغاء تحديد المهمة كمكتملة" else "تحديد المهمة كمكتملة",
-                                tint = if (task.completed) StatusApprovedFg else MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = if (task.completed) approvedFg else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(22.dp)
                             )
                         }

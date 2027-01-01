@@ -9,8 +9,10 @@ import '../../core/l10n/app_strings.dart';
 import '../../core/models/academic_enums.dart';
 import '../../core/models/academic_post.dart';
 import '../../core/models/user_profile.dart';
+import '../../core/services/user_preferences_service.dart';
 import '../../core/storage/cloud_storage_service.dart';
 import '../../core/storage/offline_cache_registry.dart';
+import '../../core/theme/app_colors.dart';
 import '../../core/ui/shared_widgets.dart';
 import 'regulation_document.dart';
 import 'regulations_service.dart';
@@ -21,12 +23,14 @@ class RegulationsScreen extends ConsumerStatefulWidget {
     required this.profile,
     required this.activeDepartmentId,
     required this.regulations,
+    this.initialSavedOnly = false,
     this.cacheRootOverride,
   });
 
   final UserProfile profile;
   final String activeDepartmentId;
   final List<RegulationDocument> regulations;
+  final bool initialSavedOnly;
 
   /// Optional override allowing widget tests to verify deterministic offline cache
   /// badges without requiring platform channel mocking for `path_provider`.
@@ -39,6 +43,7 @@ class RegulationsScreen extends ConsumerStatefulWidget {
 class _RegulationsScreenState extends ConsumerState<RegulationsScreen> {
   RegulationScope? _scopeFilter;
   String _query = '';
+  late bool _showSavedOnly;
   Directory? _cacheRoot;
   final Set<String> _downloadingIds = {};
   UploadProgressState _uploadState = const UploadProgressState();
@@ -46,7 +51,16 @@ class _RegulationsScreenState extends ConsumerState<RegulationsScreen> {
   @override
   void initState() {
     super.initState();
+    _showSavedOnly = widget.initialSavedOnly;
     _initCacheRoot();
+  }
+
+  @override
+  void didUpdateWidget(covariant RegulationsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialSavedOnly != oldWidget.initialSavedOnly) {
+      _showSavedOnly = widget.initialSavedOnly;
+    }
   }
 
   Future<void> _initCacheRoot() async {
@@ -64,16 +78,34 @@ class _RegulationsScreenState extends ConsumerState<RegulationsScreen> {
       widget.profile.isSystemAdmin ||
       widget.profile.canManageDepartmentContentIn(widget.activeDepartmentId);
 
-  List<RegulationDocument> get _filtered {
+  List<RegulationDocument> _filtered(Set<String> bookmarkedIds) {
     final q = _query.trim().toLowerCase();
     return widget.regulations.where((doc) {
       if (_scopeFilter != null && doc.scope != _scopeFilter) return false;
+      if (_showSavedOnly && !bookmarkedIds.contains(doc.id)) return false;
       if (q.isEmpty) return true;
       return doc.title.toLowerCase().contains(q) ||
           doc.summary.toLowerCase().contains(q) ||
           doc.documentCode.toLowerCase().contains(q) ||
           doc.searchableText.toLowerCase().contains(q);
     }).toList();
+  }
+
+  Future<void> _toggleBookmark(RegulationDocument doc) async {
+    final added = await ref
+        .read(userPreferencesProvider.notifier)
+        .toggleRegulationBookmark(widget.profile.uid, doc.id);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            added
+                ? AppStrings.bookmarkAddedFeedback
+                : AppStrings.bookmarkRemovedFeedback,
+          ),
+        ),
+      );
+    }
   }
 
   Future<void> _downloadOrOpen(RegulationDocument doc) async {
@@ -107,10 +139,16 @@ class _RegulationsScreenState extends ConsumerState<RegulationsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final docs = _filtered;
+    final prefs = ref.watch(userPreferencesProvider);
+    final bookmarkedIds = prefs.bookmarkedRegulationIds;
+    final docs = _filtered(bookmarkedIds);
     final scheme = Theme.of(context).colorScheme;
+    final brightness = Theme.of(context).brightness;
     final cacheRoot = widget.cacheRootOverride ?? _cacheRoot;
     final totalCount = widget.regulations.length;
+    final savedCount = widget.regulations
+        .where((r) => bookmarkedIds.contains(r.id))
+        .length;
     final universityCount = widget.regulations
         .where((r) => r.scope == RegulationScope.university)
         .length;
@@ -145,10 +183,7 @@ class _RegulationsScreenState extends ConsumerState<RegulationsScreen> {
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(22),
                   gradient: LinearGradient(
-                    colors: [
-                      scheme.primary,
-                      scheme.primary.withValues(alpha: 0.84),
-                    ],
+                    colors: AppColors.heroGradient(brightness),
                     begin: AlignmentDirectional.centerStart,
                     end: AlignmentDirectional.centerEnd,
                   ),
@@ -206,7 +241,7 @@ class _RegulationsScreenState extends ConsumerState<RegulationsScreen> {
                                 style: Theme.of(context)
                                     .textTheme
                                     .labelSmall
-                                    ?.copyWith(color: Colors.white),
+                                    ?.copyWith(color: scheme.onSecondary),
                               ),
                               Text(
                                 '$totalCount وثيقة',
@@ -214,7 +249,7 @@ class _RegulationsScreenState extends ConsumerState<RegulationsScreen> {
                                     .textTheme
                                     .labelLarge
                                     ?.copyWith(
-                                      color: Colors.white,
+                                      color: scheme.onSecondary,
                                       fontWeight: FontWeight.w700,
                                     ),
                               ),
@@ -267,20 +302,52 @@ class _RegulationsScreenState extends ConsumerState<RegulationsScreen> {
                     _query.trim().isNotEmpty ? '${docs.length}' : null,
                 testKey: 'reg_search_input',
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
+
+              Row(
+                children: [
+                  FilterChip(
+                    key: const ValueKey<String>('reg_filter_saved'),
+                    selected: _showSavedOnly,
+                    selectedColor: scheme.secondaryContainer,
+                    avatar: Icon(
+                      _showSavedOnly
+                          ? Icons.bookmark_rounded
+                          : Icons.bookmark_border_rounded,
+                      size: 16,
+                      color: _showSavedOnly
+                          ? scheme.onSecondaryContainer
+                          : scheme.onSurfaceVariant,
+                    ),
+                    label: Text('${AppStrings.filterSavedChip} ($savedCount)'),
+                    onSelected: (_) =>
+                        setState(() => _showSavedOnly = !_showSavedOnly),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
 
               if (docs.isEmpty)
                 EmptyAcademicState(
-                  icon: Icons.picture_as_pdf_rounded,
-                  title: 'لا توجد لوائح PDF مطابقة للتصفية',
-                  subtitle: widget.regulations.isEmpty
-                      ? 'لم تُضف لوائح الجامعة أو القسم بعد.'
-                      : 'جرّب تغيير البحث أو مسح التصفية لعرض جميع اللوائح.',
-                  action: (_scopeFilter != null || _query.trim().isNotEmpty)
+                  icon: _showSavedOnly
+                      ? Icons.bookmark_border_rounded
+                      : Icons.picture_as_pdf_rounded,
+                  title: _showSavedOnly
+                      ? AppStrings.emptySavedRegulationsTitle
+                      : 'لا توجد لوائح PDF مطابقة للتصفية',
+                  subtitle: _showSavedOnly
+                      ? AppStrings.emptySavedRegulationsSubtitle
+                      : widget.regulations.isEmpty
+                          ? 'لم تُضف لوائح الجامعة أو القسم بعد.'
+                          : 'جرّب تغيير البحث أو مسح التصفية لعرض جميع اللوائح.',
+                  action: (_scopeFilter != null ||
+                          _query.trim().isNotEmpty ||
+                          _showSavedOnly)
                       ? OutlinedButton(
                           onPressed: () => setState(() {
                             _scopeFilter = null;
                             _query = '';
+                            _showSavedOnly = false;
                           }),
                           child: const Text('عرض كل اللوائح'),
                         )
@@ -288,7 +355,13 @@ class _RegulationsScreenState extends ConsumerState<RegulationsScreen> {
                 )
               else
                 for (final doc in docs)
-                  _buildRegulationCard(context, doc, scheme, cacheRoot),
+                  _buildRegulationCard(
+                    context,
+                    doc,
+                    scheme,
+                    cacheRoot,
+                    isBookmarked: bookmarkedIds.contains(doc.id),
+                  ),
             ],
           ),
         ),
@@ -300,8 +373,9 @@ class _RegulationsScreenState extends ConsumerState<RegulationsScreen> {
     BuildContext context,
     RegulationDocument doc,
     ColorScheme scheme,
-    Directory? cacheRoot,
-  ) {
+    Directory? cacheRoot, {
+    required bool isBookmarked,
+  }) {
     final isCached = cacheRoot != null &&
         OfflineCacheRegistry.isRegulationCached(
           cacheRootDir: cacheRoot,
@@ -473,17 +547,35 @@ class _RegulationsScreenState extends ConsumerState<RegulationsScreen> {
                                           : Icons.download_rounded,
                                       size: 18,
                                     ),
-                              label: Text(
-                                isDownloading
-                                    ? AppStrings.regulationDownloading
-                                    : isCached
-                                        ? AppStrings.regulationViewPdf
-                                        : AppStrings.regulationDownload,
+                                label: Text(
+                                  isDownloading
+                                      ? AppStrings.regulationDownloading
+                                      : isCached
+                                          ? AppStrings.regulationViewPdf
+                                          : AppStrings.regulationDownload,
+                                ),
                               ),
                             ),
-                          ),
-                        ],
-                      ),
+                            const SizedBox(width: 8),
+                            IconButton(
+                              key: ValueKey<String>(
+                                'bookmark_regulation_${doc.id}',
+                              ),
+                              tooltip: isBookmarked
+                                  ? AppStrings.bookmarkRemoveCd
+                                  : AppStrings.bookmarkAddCd,
+                              onPressed: () => _toggleBookmark(doc),
+                              icon: Icon(
+                                isBookmarked
+                                    ? Icons.bookmark_rounded
+                                    : Icons.bookmark_border_rounded,
+                                color: isBookmarked
+                                    ? scheme.secondary
+                                    : scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
                     ],
                   ),
                 ),
@@ -657,7 +749,6 @@ class _RegScopePill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     return Material(
       color: selected ? Colors.white : Colors.white.withValues(alpha: 0.16),
       borderRadius: BorderRadius.circular(999),
@@ -670,13 +761,19 @@ class _RegScopePill extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (selected) ...[
-                Icon(Icons.check_rounded, size: 15, color: scheme.primary),
+                const Icon(
+                  Icons.check_rounded,
+                  size: 15,
+                  color: AppColors.deepAcademicTeal,
+                ),
                 const SizedBox(width: 5),
               ],
               Text(
                 label,
                 style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                      color: selected ? scheme.primary : Colors.white,
+                      color: selected
+                          ? AppColors.deepAcademicTeal
+                          : Colors.white,
                       fontWeight: FontWeight.w600,
                     ),
               ),

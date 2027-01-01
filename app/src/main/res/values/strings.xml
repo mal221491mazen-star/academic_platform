@@ -69,4 +69,26 @@
     <string name="schedule_export_ics_error">تعذر تصدير ملف التقويم (.ics)</string>
     <string name="schedule_export_share_title">مشاركة ملف التقويم أو إضافته للتطبيق</string>
     <string name="schedule_export_open_error">لا يوجد تطبيق مثبت لفتح الملف (%1$s)</string>
+
+    <!-- Appearance & theme preference -->
+    <string name="theme_section_title">المظهر والوضع الليلي</string>
+    <string name="theme_section_subtitle">اختر المظهر المريح للقراءة مع حفظ اختيارك تلقائيًا</string>
+    <string name="theme_mode_system">النظام</string>
+    <string name="theme_mode_light">فاتح</string>
+    <string name="theme_mode_dark">داكن</string>
+
+    <!-- Bookmarks & saved items -->
+    <string name="saved_items_title">العناصر المحفوظة في المفضلة</string>
+    <string name="saved_items_subtitle">وصول سريع للإعلانات واللوائح التي حفظتها للمراجعة لاحقًا</string>
+    <string name="saved_announcements_count">إعلانات محفوظة (%1$d)</string>
+    <string name="saved_regulations_count">لوائح محفوظة (%1$d)</string>
+    <string name="filter_saved_chip">المحفوظات (%1$d)</string>
+    <string name="bookmark_add_cd">حفظ في المفضلة</string>
+    <string name="bookmark_remove_cd">إزالة من المفضلة</string>
+    <string name="bookmark_added_feedback">تم الحفظ في المفضلة</string>
+    <string name="bookmark_removed_feedback">تمت الإزالة من المفضلة</string>
+    <string name="empty_saved_announcements_title">لا توجد إعلانات محفوظة بعد</string>
+    <string name="empty_saved_announcements_subtitle">اضغط على أيقونة الحفظ في أي إعلان مهم للرجوع إليه بسرعة لاحقًا.</string>
+    <string name="empty_saved_regulations_title">لا توجد لوائح محفوظة بعد</string>
+    <string name="empty_saved_regulations_subtitle">اضغط على أيقونة الحفظ في أي لائحة أكاديمية لإضافتها إلى المفضلة.</string>
 </resources>

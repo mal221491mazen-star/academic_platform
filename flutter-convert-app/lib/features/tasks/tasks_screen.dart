@@ -14,6 +14,7 @@ import '../../core/models/academic_post.dart';
 import '../../core/models/user_profile.dart';
 import '../../core/storage/cloud_storage_service.dart';
 import '../../core/storage/offline_cache_registry.dart';
+import '../../core/theme/app_colors.dart';
 import '../../core/ui/shared_widgets.dart';
 import 'task_models.dart';
 import 'tasks_service.dart';
@@ -186,10 +187,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(22),
                   gradient: LinearGradient(
-                    colors: [
-                      scheme.primary,
-                      scheme.primary.withValues(alpha: 0.85),
-                    ],
+                    colors: AppColors.heroGradient(Theme.of(context).brightness),
                     begin: AlignmentDirectional.centerStart,
                     end: AlignmentDirectional.centerEnd,
                   ),
@@ -251,7 +249,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                                     style: Theme.of(context)
                                         .textTheme
                                         .labelSmall
-                                        ?.copyWith(color: Colors.white),
+                                        ?.copyWith(color: scheme.onSecondary),
                                   ),
                                   Text(
                                     '$urgentCount مهام',
@@ -259,7 +257,7 @@ class _TasksScreenState extends ConsumerState<TasksScreen> {
                                         .textTheme
                                         .labelLarge
                                         ?.copyWith(
-                                          color: Colors.white,
+                                          color: scheme.onSecondary,
                                           fontWeight: FontWeight.w700,
                                         ),
                                   ),
@@ -999,7 +997,6 @@ class _TaskHeroPresetPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     return Material(
       color: selected ? Colors.white : Colors.white.withValues(alpha: 0.16),
       borderRadius: BorderRadius.circular(999),
@@ -1012,13 +1009,18 @@ class _TaskHeroPresetPill extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (selected) ...[
-                Icon(Icons.check_rounded, size: 16, color: scheme.primary),
+                const Icon(
+                  Icons.check_rounded,
+                  size: 16,
+                  color: AppColors.deepAcademicTeal,
+                ),
                 const SizedBox(width: 6),
               ],
               Text(
                 label,
                 style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                      color: selected ? scheme.primary : Colors.white,
+                      color:
+                          selected ? AppColors.deepAcademicTeal : Colors.white,
                       fontWeight: FontWeight.w600,
                     ),
               ),

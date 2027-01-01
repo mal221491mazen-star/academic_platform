@@ -6,7 +6,10 @@ class AppTheme {
   static const String fontFamily = 'Cairo';
 
   static TextTheme _buildTextTheme(ColorScheme scheme) {
-    final base = Typography.material2021().black.apply(
+    final typographyBase = scheme.brightness == Brightness.dark
+        ? Typography.material2021().white
+        : Typography.material2021().black;
+    final base = typographyBase.apply(
           fontFamily: fontFamily,
           bodyColor: scheme.onSurface,
           displayColor: scheme.onSurface,
@@ -136,17 +139,17 @@ class AppTheme {
       primaryContainer: AppColors.darkPrimaryContainer,
       onPrimaryContainer: AppColors.onDarkPrimaryContainer,
       secondary: AppColors.darkSecondary,
-      onSecondary: AppColors.onDarkPrimary,
+      onSecondary: AppColors.onDarkSecondary,
       secondaryContainer: AppColors.darkSecondaryContainer,
       onSecondaryContainer: AppColors.onDarkSecondaryContainer,
-      tertiary: AppColors.academicTerracotta,
-      onTertiary: Colors.white,
-      tertiaryContainer: AppColors.onTerracottaContainer,
-      onTertiaryContainer: AppColors.terracottaContainer,
-      error: Color(0xFFFFB4AB),
-      onError: Color(0xFF690005),
-      errorContainer: Color(0xFF93000A),
-      onErrorContainer: Color(0xFFFFDAD6),
+      tertiary: AppColors.darkTertiary,
+      onTertiary: AppColors.onDarkTertiary,
+      tertiaryContainer: AppColors.darkTertiaryContainer,
+      onTertiaryContainer: AppColors.onDarkTertiaryContainer,
+      error: AppColors.darkError,
+      onError: AppColors.onDarkError,
+      errorContainer: AppColors.darkErrorContainer,
+      onErrorContainer: AppColors.onDarkErrorContainer,
       surface: AppColors.darkSurface,
       onSurface: AppColors.darkText,
       surfaceContainerHighest: AppColors.darkSurfaceVariant,
@@ -270,8 +273,28 @@ class AppTheme {
       iconButtonTheme: IconButtonThemeData(
         style: IconButton.styleFrom(minimumSize: const Size(48, 48)),
       ),
+      segmentedButtonTheme: SegmentedButtonThemeData(
+        style: ButtonStyle(
+          minimumSize: const WidgetStatePropertyAll<Size>(Size(48, 44)),
+          side: WidgetStatePropertyAll<BorderSide>(
+            BorderSide(color: scheme.outline.withValues(alpha: 0.75)),
+          ),
+          backgroundColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.selected)) {
+              return scheme.primaryContainer;
+            }
+            return scheme.surface;
+          }),
+          foregroundColor: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.selected)) {
+              return scheme.onPrimaryContainer;
+            }
+            return scheme.onSurface;
+          }),
+        ),
+      ),
       dividerTheme: DividerThemeData(
-        color: scheme.outline.withValues(alpha: 0.35),
+        color: scheme.outline.withValues(alpha: 0.45),
         thickness: 1,
       ),
     );

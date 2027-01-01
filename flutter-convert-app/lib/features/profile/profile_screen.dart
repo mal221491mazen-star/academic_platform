@@ -10,6 +10,7 @@ import '../../core/models/academic_post.dart';
 import '../../core/models/roster_and_audit_models.dart';
 import '../../core/models/user_profile.dart';
 import '../../core/notifications/notification_service.dart';
+import '../../core/services/user_preferences_service.dart';
 import '../../core/services/user_profile_service.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/ui/shared_widgets.dart';
@@ -30,6 +31,8 @@ class ProfileScreen extends ConsumerStatefulWidget {
     required this.auditLogs,
     this.myAffiliationRequests = const [],
     this.userEmail,
+    this.onOpenSavedAnnouncements,
+    this.onOpenSavedRegulations,
   });
 
   final UserProfile profile;
@@ -42,6 +45,8 @@ class ProfileScreen extends ConsumerStatefulWidget {
   final List<AuditLogEntry> auditLogs;
   final List<AffiliationChangeRequest> myAffiliationRequests;
   final String? userEmail;
+  final VoidCallback? onOpenSavedAnnouncements;
+  final VoidCallback? onOpenSavedRegulations;
 
   @override
   ConsumerState<ProfileScreen> createState() => _ProfileScreenState();
@@ -80,6 +85,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     final scheme = Theme.of(context).colorScheme;
     final p = widget.profile;
     final email = _resolveUserEmail();
+    final prefs = ref.watch(userPreferencesProvider);
+    final savedAnnouncementsCount = prefs.bookmarkedAnnouncementIds.length;
+    final savedRegulationsCount = prefs.bookmarkedRegulationIds.length;
 
     final assignedDeptNames = p.assignedDepartmentIds
         .map(_deptName)
@@ -320,6 +328,151 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               const SizedBox(height: 12),
             ],
 
+            // Saved Items & Bookmarks Quick-Access Card
+            Card(
+              key: const ValueKey<String>('profile_saved_items_card'),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.bookmark_rounded,
+                          size: 20,
+                          color: scheme.secondary,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                AppStrings.savedItemsTitle,
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .titleMedium
+                                    ?.copyWith(fontWeight: FontWeight.w700),
+                              ),
+                              Text(
+                                AppStrings.savedItemsSubtitle,
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.copyWith(color: scheme.onSurfaceVariant),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: InteractiveQuickStatPill(
+                            testKey: 'profile_open_saved_announcements',
+                            icon: Icons.campaign_rounded,
+                            value: '$savedAnnouncementsCount',
+                            label: AppStrings.savedAnnouncementsCount(
+                              savedAnnouncementsCount,
+                            ),
+                            onTap: () => widget.onOpenSavedAnnouncements?.call(),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: InteractiveQuickStatPill(
+                            testKey: 'profile_open_saved_regulations',
+                            icon: Icons.gavel_rounded,
+                            value: '$savedRegulationsCount',
+                            label: AppStrings.savedRegulationsCount(
+                              savedRegulationsCount,
+                            ),
+                            highlighted: savedRegulationsCount > 0,
+                            onTap: () => widget.onOpenSavedRegulations?.call(),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+
+            // Appearance & Persisted Dark Mode Switcher Card
+            Card(
+              key: const ValueKey<String>('theme_preference_card'),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      AppStrings.themeSectionTitle,
+                      style: Theme.of(context)
+                          .textTheme
+                          .titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      AppStrings.themeSectionSubtitle,
+                      style: Theme.of(context)
+                          .textTheme
+                          .bodySmall
+                          ?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      child: SegmentedButton<AppThemePreference>(
+                        key: const ValueKey<String>('theme_mode_segmented'),
+                        showSelectedIcon: false,
+                        segments: const [
+                          ButtonSegment<AppThemePreference>(
+                            value: AppThemePreference.system,
+                            icon: Icon(Icons.brightness_auto_rounded, size: 18),
+                            label: Text(
+                              AppStrings.themeModeSystem,
+                              key: ValueKey<String>('theme_mode_system'),
+                            ),
+                          ),
+                          ButtonSegment<AppThemePreference>(
+                            value: AppThemePreference.light,
+                            icon: Icon(Icons.light_mode_rounded, size: 18),
+                            label: Text(
+                              AppStrings.themeModeLight,
+                              key: ValueKey<String>('theme_mode_light'),
+                            ),
+                          ),
+                          ButtonSegment<AppThemePreference>(
+                            value: AppThemePreference.dark,
+                            icon: Icon(Icons.dark_mode_rounded, size: 18),
+                            label: Text(
+                              AppStrings.themeModeDark,
+                              key: ValueKey<String>('theme_mode_dark'),
+                            ),
+                          ),
+                        ],
+                        selected: <AppThemePreference>{prefs.themePreference},
+                        onSelectionChanged: (selection) {
+                          if (selection.isNotEmpty) {
+                            ref
+                                .read(userPreferencesProvider.notifier)
+                                .setThemePreference(selection.first);
+                          }
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+
             // Notifications Toggle syncing FCM token
             Card(
               child: SwitchListTile(
@@ -421,18 +574,19 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   }
 
   Widget _affiliationStatusPill(AffiliationRequestStatus status) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final (Color bg, Color fg) = switch (status) {
       AffiliationRequestStatus.approved => (
-          AppColors.statusApprovedBg,
-          AppColors.statusApprovedFg,
+          isDark ? AppColors.darkStatusApprovedBg : AppColors.statusApprovedBg,
+          isDark ? AppColors.darkStatusApprovedFg : AppColors.statusApprovedFg,
         ),
       AffiliationRequestStatus.rejected => (
-          AppColors.statusRejectedBg,
-          AppColors.statusRejectedFg,
+          isDark ? AppColors.darkStatusRejectedBg : AppColors.statusRejectedBg,
+          isDark ? AppColors.darkStatusRejectedFg : AppColors.statusRejectedFg,
         ),
       AffiliationRequestStatus.pending => (
-          AppColors.statusPendingBg,
-          AppColors.statusPendingFg,
+          isDark ? AppColors.darkStatusPendingBg : AppColors.statusPendingBg,
+          isDark ? AppColors.darkStatusPendingFg : AppColors.statusPendingFg,
         ),
     };
     return StatusPill(text: status.arabicLabel, bg: bg, fg: fg);

@@ -11,6 +11,7 @@ import '../../core/models/roster_and_audit_models.dart';
 import '../../core/models/user_profile.dart';
 import '../../core/notifications/notification_service.dart';
 import '../../core/services/catalog_service.dart';
+import '../../core/services/user_preferences_service.dart';
 import '../../core/services/user_profile_service.dart';
 import '../../core/ui/shared_widgets.dart';
 import '../announcements/announcement_feed_screen.dart';
@@ -127,11 +128,14 @@ class _MainPortalScaffoldState extends ConsumerState<MainPortalScaffold> {
   bool _showDeanDashboard = false;
   bool _showMobileNotifications = false;
   bool _showMobileStaffProfile = false;
+  bool _openSavedAnnouncementsOnly = false;
+  bool _openSavedRegulationsOnly = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      ref.read(userPreferencesProvider.notifier).loadForUser(widget.profile.uid);
       ref.read(notificationServiceProvider).syncCurrentDeviceToken(
             uid: widget.profile.uid,
             notificationsEnabled: widget.profile.notificationsEnabled,
@@ -222,6 +226,8 @@ class _MainPortalScaffoldState extends ConsumerState<MainPortalScaffold> {
   void _navigateToTab(PortalTab tab, {required bool isWide}) {
     setState(() {
       _showDeanDashboard = false;
+      _openSavedAnnouncementsOnly = false;
+      _openSavedRegulationsOnly = false;
       if (!isWide && tab == PortalTab.notifications) {
         _showMobileNotifications = true;
         _showMobileStaffProfile = false;
@@ -233,6 +239,28 @@ class _MainPortalScaffoldState extends ConsumerState<MainPortalScaffold> {
         _showMobileStaffProfile = false;
         _activeTab = tab;
       }
+    });
+  }
+
+  void _openSavedAnnouncements() {
+    setState(() {
+      _showDeanDashboard = false;
+      _showMobileNotifications = false;
+      _showMobileStaffProfile = false;
+      _openSavedAnnouncementsOnly = true;
+      _openSavedRegulationsOnly = false;
+      _activeTab = PortalTab.feed;
+    });
+  }
+
+  void _openSavedRegulations() {
+    setState(() {
+      _showDeanDashboard = false;
+      _showMobileNotifications = false;
+      _showMobileStaffProfile = false;
+      _openSavedAnnouncementsOnly = false;
+      _openSavedRegulationsOnly = true;
+      _activeTab = PortalTab.regulations;
     });
   }
 
@@ -424,6 +452,8 @@ class _MainPortalScaffoldState extends ConsumerState<MainPortalScaffold> {
                     posts: posts,
                     auditLogs: auditLogs,
                     myAffiliationRequests: myAffiliationRequests,
+                    onOpenSavedAnnouncements: _openSavedAnnouncements,
+                    onOpenSavedRegulations: _openSavedRegulations,
                   ),
                 ),
               ],
@@ -453,6 +483,7 @@ class _MainPortalScaffoldState extends ConsumerState<MainPortalScaffold> {
                 regulationsCount: regulations.length,
                 unreadNotificationsCount: unreadCount,
                 pendingApprovalsCount: pendingApprovalsCount,
+                initialSavedOnly: _openSavedAnnouncementsOnly,
                 onSelectDepartment: (id) =>
                     setState(() => _selectedDeptId = id),
                 onQuickNavigateTab: (tab) =>
@@ -485,6 +516,7 @@ class _MainPortalScaffoldState extends ConsumerState<MainPortalScaffold> {
                 profile: profile,
                 activeDepartmentId: activeDeptId,
                 regulations: regulations,
+                initialSavedOnly: _openSavedRegulationsOnly,
               );
             case PortalTab.notifications:
               return NotificationsScreen(
@@ -526,6 +558,8 @@ class _MainPortalScaffoldState extends ConsumerState<MainPortalScaffold> {
                 posts: posts,
                 auditLogs: auditLogs,
                 myAffiliationRequests: myAffiliationRequests,
+                onOpenSavedAnnouncements: _openSavedAnnouncements,
+                onOpenSavedRegulations: _openSavedRegulations,
               );
           }
         }
@@ -610,8 +644,11 @@ class _MainPortalScaffoldState extends ConsumerState<MainPortalScaffold> {
                     NavigationRail(
                       selectedIndex: wideTabs.indexOf(effectiveTab),
                       labelType: NavigationRailLabelType.all,
-                      onDestinationSelected: (i) =>
-                          setState(() => _activeTab = wideTabs[i]),
+                      onDestinationSelected: (i) => setState(() {
+                        _openSavedAnnouncementsOnly = false;
+                        _openSavedRegulationsOnly = false;
+                        _activeTab = wideTabs[i];
+                      }),
                       destinations: [
                         for (final tab in wideTabs)
                           NavigationRailDestination(
@@ -636,8 +673,11 @@ class _MainPortalScaffoldState extends ConsumerState<MainPortalScaffold> {
               ? null
               : NavigationBar(
                   selectedIndex: mobileTabs.indexOf(effectiveTab),
-                  onDestinationSelected: (i) =>
-                      setState(() => _activeTab = mobileTabs[i]),
+                  onDestinationSelected: (i) => setState(() {
+                    _openSavedAnnouncementsOnly = false;
+                    _openSavedRegulationsOnly = false;
+                    _activeTab = mobileTabs[i];
+                  }),
                   destinations: [
                     for (final tab in mobileTabs)
                       NavigationDestination(

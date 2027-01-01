@@ -32,6 +32,8 @@ import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Check
@@ -73,9 +75,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.core.model.AcademicPost
 import com.example.core.model.AcademicPostScope
 import com.example.core.model.AcademicYear
@@ -96,6 +100,8 @@ import com.example.core.ui.PinnedAnnouncementBadge
 import com.example.core.ui.PortalTab
 import com.example.core.ui.PostStatusChip
 import com.example.core.ui.icon
+import com.example.core.ui.theme.DeepAcademicTeal
+import com.example.core.ui.theme.academicHeroGradientColors
 
 private enum class AnnouncementScopeFilter(val arabicLabel: String) {
     ALL("الكل"),
@@ -154,6 +160,9 @@ fun AnnouncementFeedScreen(
     onQuickPublish: (AcademicPost) -> Unit = {},
     onSeedSampleAnnouncements: () -> Unit,
     onNavigateTab: (PortalTab) -> Unit,
+    bookmarkedIds: Set<String> = emptySet(),
+    initialSavedOnly: Boolean = false,
+    onToggleBookmark: (AcademicPost) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val activeDeptId = remember(profile, selectedManagementDeptId, departments) {
@@ -173,6 +182,7 @@ fun AnnouncementFeedScreen(
     var selectedTopicId by remember { mutableStateOf<String?>(null) }
     var selectedAnnouncementType by remember { mutableStateOf<AnnouncementType?>(null) }
     var boardStatusTab by remember { mutableStateOf(AnnouncementBoardStatusTab.ALL) }
+    var showSavedOnly by remember(initialSavedOnly) { mutableStateOf(initialSavedOnly) }
     var onlyTargetedToMyYear by remember(profile.uid) { mutableStateOf(false) }
     var showFiltersPanel by remember { mutableStateOf(false) }
     val canManageActiveDept = profile.canManageDepartment(activeDeptId)
@@ -224,6 +234,9 @@ fun AnnouncementFeedScreen(
     val pinnedTotalCount = remember(allScopedAnnouncements) {
         allScopedAnnouncements.count { it.pinned }
     }
+    val savedScopedCount = remember(allScopedAnnouncements, bookmarkedIds) {
+        allScopedAnnouncements.count { it.id in bookmarkedIds }
+    }
 
     val filteredAnnouncements = remember(
         allScopedAnnouncements,
@@ -236,6 +249,8 @@ fun AnnouncementFeedScreen(
         activeTopic,
         selectedAnnouncementType,
         boardStatusTab,
+        showSavedOnly,
+        bookmarkedIds,
         canManageActiveDept,
         onlyTargetedToMyYear,
         profile,
@@ -297,7 +312,8 @@ fun AnnouncementFeedScreen(
             val yearOk = selectedYearFilter == null || post.academicYear == selectedYearFilter
             val mineOk = !onlyTargetedToMyYear || canViewManagementScope ||
                 (post.academicYear == profile.academicYear || post.majorId == profile.majorId || (profile.groupId.isNotBlank() && post.groupId == profile.groupId))
-            searchOk && topicOk && typeOk && statusTabOk && scopeOk && yearOk && mineOk
+            val savedOk = !showSavedOnly || post.id in bookmarkedIds
+            searchOk && topicOk && typeOk && statusTabOk && scopeOk && yearOk && mineOk && savedOk
         }
     }
 
@@ -327,6 +343,7 @@ fun AnnouncementFeedScreen(
                 .fillMaxSize()
         ) {
             LazyColumn(
+                modifier = Modifier.testTag("announcements_lazy_list"),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -455,14 +472,36 @@ fun AnnouncementFeedScreen(
                     ) {
                         item {
                             FilterChip(
-                                selected = selectedAnnouncementType == null,
-                                onClick = { selectedAnnouncementType = null },
+                                selected = selectedAnnouncementType == null && !showSavedOnly,
+                                onClick = {
+                                    selectedAnnouncementType = null
+                                    showSavedOnly = false
+                                },
                                 label = { Text("كل الأخبار والتحديثات") },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
                                     selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
                                 ),
                                 modifier = Modifier.testTag("ann_type_all")
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = showSavedOnly,
+                                onClick = { showSavedOnly = !showSavedOnly },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (showSavedOnly) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                label = { Text("${stringResource(R.string.filter_saved_chip)} ($savedScopedCount)") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                ),
+                                modifier = Modifier.testTag("ann_filter_saved")
                             )
                         }
                         items(AnnouncementType.entries, key = { it.name }) { typeOption ->
@@ -543,7 +582,8 @@ fun AnnouncementFeedScreen(
                             selectedAnnouncementType != null ||
                             scopeFilter != AnnouncementScopeFilter.ALL ||
                             selectedYearFilter != null ||
-                            onlyTargetedToMyYear,
+                            onlyTargetedToMyYear ||
+                            showSavedOnly,
                         onResetFilters = {
                             searchQuery = ""
                             selectedTopicId = null
@@ -551,6 +591,7 @@ fun AnnouncementFeedScreen(
                             scopeFilter = AnnouncementScopeFilter.ALL
                             selectedYearFilter = null
                             onlyTargetedToMyYear = false
+                            showSavedOnly = false
                         }
                     )
                 }
@@ -633,12 +674,18 @@ fun AnnouncementFeedScreen(
                         if (pinnedAnnouncements.isEmpty() && groupedAnnouncements.isEmpty()) {
                             item {
                                 EmptyAcademicState(
-                                    icon = Icons.Rounded.Campaign,
-                                    title = "لا توجد أخبار أو إعلانات مطابقة حاليًا",
-                                    subtitle = if (allScopedAnnouncements.isEmpty()) {
-                                        "لم تُنشر أخبار أو تحديثات في لوحة هذا القسم بعد. ستظهر هنا أحدث التعميمات والأخبار الأكاديمية."
+                                    icon = if (showSavedOnly) Icons.Rounded.BookmarkBorder else Icons.Rounded.Campaign,
+                                    title = if (showSavedOnly) {
+                                        stringResource(R.string.empty_saved_announcements_title)
                                     } else {
-                                        "جرّب مسح التصفية أو تغيير كلمات البحث لعرض المزيد من إعلانات القسم."
+                                        "لا توجد أخبار أو إعلانات مطابقة حاليًا"
+                                    },
+                                    subtitle = when {
+                                        showSavedOnly -> stringResource(R.string.empty_saved_announcements_subtitle)
+                                        allScopedAnnouncements.isEmpty() ->
+                                            "لم تُنشر أخبار أو تحديثات في لوحة هذا القسم بعد. ستظهر هنا أحدث التعميمات والأخبار الأكاديمية."
+                                        else ->
+                                            "جرّب مسح التصفية أو تغيير كلمات البحث لعرض المزيد من إعلانات القسم."
                                     },
                                     actionContent = {
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -648,6 +695,7 @@ fun AnnouncementFeedScreen(
                                                 scopeFilter != AnnouncementScopeFilter.ALL ||
                                                 selectedYearFilter != null ||
                                                 onlyTargetedToMyYear ||
+                                                showSavedOnly ||
                                                 boardStatusTab != AnnouncementBoardStatusTab.ALL
                                             ) {
                                                 OutlinedButton(
@@ -658,6 +706,7 @@ fun AnnouncementFeedScreen(
                                                         scopeFilter = AnnouncementScopeFilter.ALL
                                                         selectedYearFilter = null
                                                         onlyTargetedToMyYear = false
+                                                        showSavedOnly = false
                                                         boardStatusTab = AnnouncementBoardStatusTab.ALL
                                                     }
                                                 ) {
@@ -704,10 +753,12 @@ fun AnnouncementFeedScreen(
                                         majors = majors,
                                         studyGroups = studyGroups,
                                         isRecent = isNew,
+                                        isBookmarked = post.id in bookmarkedIds,
                                         showStatusChip = canViewManagementScope,
                                         canManage = canManagePost,
                                         isBusy = isBusy,
                                         onClick = { onOpenAnnouncement(post) },
+                                        onToggleBookmark = { onToggleBookmark(post) },
                                         onTogglePin = { onTogglePin(post, !post.pinned) },
                                         onEdit = { onEditAnnouncement(post) },
                                         onQuickPublish = { onQuickPublish(post) }
@@ -737,10 +788,12 @@ fun AnnouncementFeedScreen(
                                             majors = majors,
                                             studyGroups = studyGroups,
                                             isRecent = isNew,
+                                            isBookmarked = post.id in bookmarkedIds,
                                             showStatusChip = canViewManagementScope,
                                             canManage = canManagePost,
                                             isBusy = isBusy,
                                             onClick = { onOpenAnnouncement(post) },
+                                            onToggleBookmark = { onToggleBookmark(post) },
                                             onTogglePin = { onTogglePin(post, !post.pinned) },
                                             onEdit = { onEditAnnouncement(post) },
                                             onQuickPublish = { onQuickPublish(post) }
@@ -774,14 +827,7 @@ private fun AnnouncementSummaryHeaderCard(
     ) {
         Box(
             modifier = Modifier
-                .background(
-                    Brush.horizontalGradient(
-                        colors = listOf(
-                            MaterialTheme.colorScheme.primary,
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.84f)
-                        )
-                    )
-                )
+                .background(Brush.horizontalGradient(colors = academicHeroGradientColors()))
                 .padding(18.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -820,12 +866,12 @@ private fun AnnouncementSummaryHeaderCard(
                             Text(
                                 text = "هذا الأسبوع",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White
+                                color = MaterialTheme.colorScheme.onSecondary
                             )
                             Text(
                                 text = "$recentWeekCount خبر",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onSecondary,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -849,14 +895,14 @@ private fun AnnouncementSummaryHeaderCard(
                                     Icon(
                                         imageVector = Icons.Rounded.Check,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        tint = DeepAcademicTeal,
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
                                 Text(
                                     text = "كل إعلانات القسم",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = if (!onlyTargetedToMyYear) MaterialTheme.colorScheme.primary else Color.White,
+                                    color = if (!onlyTargetedToMyYear) DeepAcademicTeal else Color.White,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
@@ -877,14 +923,14 @@ private fun AnnouncementSummaryHeaderCard(
                                     Icon(
                                         imageVector = Icons.Rounded.Check,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        tint = DeepAcademicTeal,
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
                                 Text(
                                     text = "المخصصة لسنتي وتخصصي",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = if (onlyTargetedToMyYear) MaterialTheme.colorScheme.primary else Color.White,
+                                    color = if (onlyTargetedToMyYear) DeepAcademicTeal else Color.White,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
@@ -1027,10 +1073,12 @@ private fun AnnouncementCard(
     majors: List<Major>,
     studyGroups: List<StudyGroup>,
     isRecent: Boolean,
+    isBookmarked: Boolean,
     showStatusChip: Boolean,
     canManage: Boolean,
     isBusy: Boolean,
     onClick: () -> Unit,
+    onToggleBookmark: () -> Unit,
     onTogglePin: () -> Unit,
     onEdit: () -> Unit,
     onQuickPublish: () -> Unit
@@ -1256,11 +1304,24 @@ private fun AnnouncementCard(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (canManage) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        IconButton(
+                            onClick = onToggleBookmark,
+                            modifier = Modifier.testTag("bookmark_announcement_${post.id}")
                         ) {
+                            Icon(
+                                imageVector = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                contentDescription = stringResource(
+                                    if (isBookmarked) R.string.bookmark_remove_cd else R.string.bookmark_add_cd
+                                ),
+                                tint = if (isBookmarked) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        if (canManage) {
                             if (post.status != PostStatus.PUBLISHED) {
                                 TextButton(
                                     onClick = onQuickPublish,
@@ -1300,14 +1361,14 @@ private fun AnnouncementCard(
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
+                        } else {
+                            Text(
+                                text = "التفاصيل",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
-                    } else {
-                        Text(
-                            text = "التفاصيل",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
-                        )
                     }
                 }
             }

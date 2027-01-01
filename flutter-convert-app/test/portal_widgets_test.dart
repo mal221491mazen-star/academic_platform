@@ -4,6 +4,7 @@ import 'package:academic_department_portal/core/models/academic_catalog_models.d
 import 'package:academic_department_portal/core/models/academic_enums.dart';
 import 'package:academic_department_portal/core/models/academic_post.dart';
 import 'package:academic_department_portal/core/models/user_profile.dart';
+import 'package:academic_department_portal/core/services/user_preferences_service.dart';
 import 'package:academic_department_portal/core/storage/offline_cache_registry.dart';
 import 'package:academic_department_portal/core/theme/app_theme.dart';
 import 'package:academic_department_portal/core/ui/shared_widgets.dart';
@@ -18,11 +19,14 @@ import 'package:academic_department_portal/features/schedule/schedule_screen.dar
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-Widget _wrapRtl(Widget child) {
+Widget _wrapRtl(Widget child, {bool darkTheme = false}) {
   return ProviderScope(
     child: MaterialApp(
       theme: AppTheme.light(),
+      darkTheme: AppTheme.dark(),
+      themeMode: darkTheme ? ThemeMode.dark : ThemeMode.light,
       home: Directionality(
         textDirection: TextDirection.rtl,
         child: Scaffold(body: child),
@@ -432,5 +436,168 @@ void main() {
       find.byKey(const ValueKey<String>('profile_request_affiliation_button')),
       findsOneWidget,
     );
+  });
+
+  testWidgets(
+      'ProfileScreen renders dark theme switcher and saved items shortcuts',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    var openedAnnouncements = false;
+    var openedRegulations = false;
+
+    await tester.pumpWidget(
+      _wrapRtl(
+        ProfileScreen(
+          profile: studentProfile,
+          colleges: DefaultAcademicCatalog.colleges,
+          departments: DefaultAcademicCatalog.departments,
+          majors: DefaultAcademicCatalog.majors,
+          groups: DefaultAcademicCatalog.studyGroups,
+          managedUsers: const [],
+          posts: const [],
+          auditLogs: const [],
+          userEmail: 'student@university.edu',
+          onOpenSavedAnnouncements: () => openedAnnouncements = true,
+          onOpenSavedRegulations: () => openedRegulations = true,
+        ),
+        darkTheme: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byKey(const ValueKey<String>('profile_saved_items_card')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('theme_preference_card')),
+      findsOneWidget,
+    );
+
+    final annShortcut = find.byKey(
+      const ValueKey<String>('profile_open_saved_announcements'),
+    );
+    final regShortcut = find.byKey(
+      const ValueKey<String>('profile_open_saved_regulations'),
+    );
+    await tester.ensureVisible(annShortcut);
+    await tester.tap(annShortcut);
+    await tester.ensureVisible(regShortcut);
+    await tester.tap(regShortcut);
+    expect(openedAnnouncements, isTrue);
+    expect(openedRegulations, isTrue);
+
+    final darkBtn = find.byKey(const ValueKey<String>('theme_mode_dark'));
+    await tester.ensureVisible(darkBtn);
+    await tester.tap(darkBtn);
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(ProfileScreen)),
+    );
+    expect(
+      container.read(userPreferencesProvider).themePreference,
+      AppThemePreference.dark,
+    );
+  });
+
+  testWidgets(
+      'AnnouncementFeedScreen toggles bookmark and filters to saved posts',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final secondPost = const AcademicPost(
+      id: 'post_2',
+      title: 'إعلان ورشة البرمجة',
+      content: 'تفاصيل ورشة البرمجة التنافسية.',
+      category: PostCategory.announcement,
+      announcementType: AnnouncementType.generalNews,
+      status: PostStatus.published,
+      departmentId: 'dept_cs',
+      createdByUid: 'head_cs',
+      createdByName: 'رئيس قسم الحاسوب',
+    );
+
+    await tester.pumpWidget(
+      _wrapRtl(
+        AnnouncementFeedScreen(
+          profile: studentProfile,
+          departments: DefaultAcademicCatalog.departments,
+          posts: [samplePost, secondPost],
+          activeDeptId: 'dept_cs',
+          onShowMessage: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final bookmarkPostBtn = find.byKey(
+      const ValueKey<String>('bookmark_announcement_post_1'),
+    );
+    await tester.ensureVisible(bookmarkPostBtn);
+    await tester.tap(bookmarkPostBtn);
+    await tester.pumpAndSettle();
+
+    final savedFilter = find.byKey(const ValueKey<String>('ann_filter_saved'));
+    await tester.ensureVisible(savedFilter);
+    await tester.tap(savedFilter);
+    await tester.pumpAndSettle();
+
+    expect(find.text('إعلان موعد الاختبار النصفي'), findsOneWidget);
+    expect(find.text('إعلان ورشة البرمجة'), findsNothing);
+  });
+
+  testWidgets(
+      'RegulationsScreen toggles bookmark and filters to saved documents',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final reg1 = const RegulationDocument(
+      id: 'reg_1',
+      documentCode: 'UNI-01',
+      title: 'لائحة الدراسة والاختبارات',
+      summary: 'اللائحة الرسمية للجامعة',
+      version: '2.0',
+      effectiveDateLabel: '2026',
+      scope: RegulationScope.university,
+      pdfUrl: 'https://example.com/uni01.pdf',
+      fileName: 'uni01.pdf',
+    );
+    final reg2 = const RegulationDocument(
+      id: 'reg_2',
+      documentCode: 'CS-02',
+      title: 'دليل مشاريع التخرج',
+      summary: 'دليل قسم علوم الحاسوب',
+      version: '1.0',
+      effectiveDateLabel: '2026',
+      scope: RegulationScope.department,
+      departmentId: 'dept_cs',
+      pdfUrl: 'https://example.com/cs02.pdf',
+      fileName: 'cs02.pdf',
+    );
+
+    await tester.pumpWidget(
+      _wrapRtl(
+        RegulationsScreen(
+          profile: studentProfile,
+          activeDepartmentId: 'dept_cs',
+          regulations: [reg1, reg2],
+        ),
+        darkTheme: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final bookmarkRegBtn = find.byKey(
+      const ValueKey<String>('bookmark_regulation_reg_1'),
+    );
+    await tester.ensureVisible(bookmarkRegBtn);
+    await tester.tap(bookmarkRegBtn);
+    await tester.pumpAndSettle();
+
+    final savedFilter = find.byKey(const ValueKey<String>('reg_filter_saved'));
+    await tester.ensureVisible(savedFilter);
+    await tester.tap(savedFilter);
+    await tester.pumpAndSettle();
+
+    expect(find.text('لائحة الدراسة والاختبارات'), findsOneWidget);
+    expect(find.text('دليل مشاريع التخرج'), findsNothing);
   });
 }

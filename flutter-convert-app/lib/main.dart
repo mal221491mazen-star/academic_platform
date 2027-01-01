@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/config/firebase_config.dart';
 import 'core/l10n/app_strings.dart';
 import 'core/models/user_profile.dart';
+import 'core/services/user_preferences_service.dart';
 import 'core/services/user_profile_service.dart';
 import 'core/theme/app_theme.dart';
 import 'features/auth/auth_screen.dart';
@@ -25,11 +26,12 @@ Future<void> main() async {
   runApp(const ProviderScope(child: AcademicDepartmentApp()));
 }
 
-class AcademicDepartmentApp extends StatelessWidget {
+class AcademicDepartmentApp extends ConsumerWidget {
   const AcademicDepartmentApp({super.key});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final prefs = ref.watch(userPreferencesProvider);
     return MaterialApp(
       title: AppStrings.appName,
       debugShowCheckedModeBanner: false,
@@ -42,7 +44,7 @@ class AcademicDepartmentApp extends StatelessWidget {
       ],
       theme: AppTheme.light(),
       darkTheme: AppTheme.dark(),
-      themeMode: ThemeMode.system,
+      themeMode: prefs.themePreference.themeMode,
       home: const Directionality(
         textDirection: TextDirection.rtl,
         child: _PortalAuthGate(),

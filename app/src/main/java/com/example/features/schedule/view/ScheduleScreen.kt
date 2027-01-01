@@ -123,18 +123,29 @@ import com.example.core.ui.EmptyAcademicState
 import com.example.core.ui.FlutterPillSearchBar
 import com.example.core.mvc.UiState
 import com.example.core.ui.AcademicDropdownField
+import com.example.core.ui.theme.DarkLabBg
+import com.example.core.ui.theme.DarkLabFg
+import com.example.core.ui.theme.DarkLectureBg
+import com.example.core.ui.theme.DarkLectureFg
+import com.example.core.ui.theme.DarkTutorialBg
+import com.example.core.ui.theme.DarkTutorialFg
 import com.example.core.ui.theme.LabBg
 import com.example.core.ui.theme.LabFg
 import com.example.core.ui.theme.LectureBg
 import com.example.core.ui.theme.LectureFg
+import com.example.core.ui.theme.LocalIsDarkTheme
 import com.example.core.ui.theme.TutorialBg
 import com.example.core.ui.theme.TutorialFg
 import kotlin.math.roundToInt
 
-private fun SessionType.colors(): Pair<Color, Color> = when (this) {
-    SessionType.LECTURE -> LectureBg to LectureFg
-    SessionType.LAB -> LabBg to LabFg
-    SessionType.TUTORIAL -> TutorialBg to TutorialFg
+@Composable
+private fun SessionType.colors(): Pair<Color, Color> {
+    val isDark = LocalIsDarkTheme.current
+    return when (this) {
+        SessionType.LECTURE -> if (isDark) DarkLectureBg to DarkLectureFg else LectureBg to LectureFg
+        SessionType.LAB -> if (isDark) DarkLabBg to DarkLabFg else LabBg to LabFg
+        SessionType.TUTORIAL -> if (isDark) DarkTutorialBg to DarkTutorialFg else TutorialBg to TutorialFg
+    }
 }
 
 private const val PROGRAM_FILTER_ALL = "__ALL_PROGRAMS__"

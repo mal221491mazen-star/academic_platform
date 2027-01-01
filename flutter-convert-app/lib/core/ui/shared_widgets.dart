@@ -137,6 +137,7 @@ class CategoryBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final (IconData icon, Color bg, Color fg) = switch (category) {
       PostCategory.announcement => (
           Icons.campaign_rounded,
@@ -160,8 +161,8 @@ class CategoryBadge extends StatelessWidget {
         ),
       PostCategory.task => (
           Icons.assignment_turned_in_rounded,
-          AppColors.statusPendingBg,
-          AppColors.statusPendingFg,
+          isDark ? AppColors.darkStatusPendingBg : AppColors.statusPendingBg,
+          isDark ? AppColors.darkStatusPendingFg : AppColors.statusPendingFg,
         ),
     };
 
@@ -197,6 +198,7 @@ class AnnouncementTypeBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final (IconData icon, Color bg, Color fg) = switch (type) {
       AnnouncementType.generalNews => (
           Icons.newspaper_rounded,
@@ -210,13 +212,13 @@ class AnnouncementTypeBadge extends StatelessWidget {
         ),
       AnnouncementType.urgent => (
           Icons.priority_high_rounded,
-          AppColors.statusRejectedBg,
-          AppColors.statusRejectedFg,
+          isDark ? AppColors.darkStatusRejectedBg : AppColors.statusRejectedBg,
+          isDark ? AppColors.darkStatusRejectedFg : AppColors.statusRejectedFg,
         ),
       AnnouncementType.examNotice => (
           Icons.assignment_rounded,
-          AppColors.statusPendingBg,
-          AppColors.statusPendingFg,
+          isDark ? AppColors.darkStatusPendingBg : AppColors.statusPendingBg,
+          isDark ? AppColors.darkStatusPendingFg : AppColors.statusPendingFg,
         ),
       AnnouncementType.event => (
           Icons.event_rounded,
@@ -328,22 +330,23 @@ class VerificationStatusChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final (Color bg, Color fg) = switch (status) {
       VerificationStatus.approved => (
-          AppColors.statusApprovedBg,
-          AppColors.statusApprovedFg,
+          isDark ? AppColors.darkStatusApprovedBg : AppColors.statusApprovedBg,
+          isDark ? AppColors.darkStatusApprovedFg : AppColors.statusApprovedFg,
         ),
       VerificationStatus.pending => (
-          AppColors.statusPendingBg,
-          AppColors.statusPendingFg,
+          isDark ? AppColors.darkStatusPendingBg : AppColors.statusPendingBg,
+          isDark ? AppColors.darkStatusPendingFg : AppColors.statusPendingFg,
         ),
       VerificationStatus.rejected => (
-          AppColors.statusRejectedBg,
-          AppColors.statusRejectedFg,
+          isDark ? AppColors.darkStatusRejectedBg : AppColors.statusRejectedBg,
+          isDark ? AppColors.darkStatusRejectedFg : AppColors.statusRejectedFg,
         ),
       VerificationStatus.suspended => (
-          AppColors.statusSuspendedBg,
-          AppColors.statusSuspendedFg,
+          isDark ? AppColors.darkStatusSuspendedBg : AppColors.statusSuspendedBg,
+          isDark ? AppColors.darkStatusSuspendedFg : AppColors.statusSuspendedFg,
         ),
     };
     return StatusPill(text: status.arabicLabel, bg: bg, fg: fg);
@@ -357,22 +360,23 @@ class PostStatusChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final (Color bg, Color fg) = switch (status) {
       PostStatus.published => (
-          AppColors.statusApprovedBg,
-          AppColors.statusApprovedFg,
+          isDark ? AppColors.darkStatusApprovedBg : AppColors.statusApprovedBg,
+          isDark ? AppColors.darkStatusApprovedFg : AppColors.statusApprovedFg,
         ),
       PostStatus.draft => (
-          AppColors.statusPendingBg,
-          AppColors.statusPendingFg,
+          isDark ? AppColors.darkStatusPendingBg : AppColors.statusPendingBg,
+          isDark ? AppColors.darkStatusPendingFg : AppColors.statusPendingFg,
         ),
       PostStatus.archived => (
-          AppColors.statusSuspendedBg,
-          AppColors.statusSuspendedFg,
+          isDark ? AppColors.darkStatusSuspendedBg : AppColors.statusSuspendedBg,
+          isDark ? AppColors.darkStatusSuspendedFg : AppColors.statusSuspendedFg,
         ),
       PostStatus.withdrawn => (
-          AppColors.statusRejectedBg,
-          AppColors.statusRejectedFg,
+          isDark ? AppColors.darkStatusRejectedBg : AppColors.statusRejectedBg,
+          isDark ? AppColors.darkStatusRejectedFg : AppColors.statusRejectedFg,
         ),
     };
     return StatusPill(text: status.arabicLabel, bg: bg, fg: fg);
@@ -667,12 +671,17 @@ class AcademicPostCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final pendingBg =
+        isDark ? AppColors.darkStatusPendingBg : AppColors.statusPendingBg;
+    final pendingFg =
+        isDark ? AppColors.darkStatusPendingFg : AppColors.statusPendingFg;
     final accentColor = switch (post.category) {
       PostCategory.announcement => scheme.primary,
       PostCategory.schedule => scheme.secondary,
       PostCategory.regulation => scheme.tertiary,
       PostCategory.document => scheme.primary.withValues(alpha: 0.75),
-      PostCategory.task => AppColors.statusPendingFg,
+      PostCategory.task => pendingFg,
     };
 
     final deptName =
@@ -740,16 +749,16 @@ class AcademicPostCard extends StatelessWidget {
                             vertical: 5,
                           ),
                           decoration: BoxDecoration(
-                            color: AppColors.statusPendingBg,
+                            color: pendingBg,
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              const Icon(
+                              Icon(
                                 Icons.schedule_rounded,
                                 size: 15,
-                                color: AppColors.statusPendingFg,
+                                color: pendingFg,
                               ),
                               const SizedBox(width: 6),
                               Text(
@@ -758,7 +767,7 @@ class AcademicPostCard extends StatelessWidget {
                                     .textTheme
                                     .labelSmall
                                     ?.copyWith(
-                                      color: AppColors.statusPendingFg,
+                                      color: pendingFg,
                                       fontWeight: FontWeight.w700,
                                     ),
                               ),

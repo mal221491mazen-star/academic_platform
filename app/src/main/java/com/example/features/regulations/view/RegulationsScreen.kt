@@ -34,6 +34,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Clear
@@ -102,6 +104,8 @@ import com.example.core.ui.EmptyAcademicState
 import com.example.core.ui.FlutterPillSearchBar
 import com.example.core.ui.OfflineAvailableBadge
 import com.example.core.ui.UploadProgressCard
+import com.example.core.ui.theme.DeepAcademicTeal
+import com.example.core.ui.theme.academicHeroGradientColors
 import com.example.features.regulations.model.RegulationDocument
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -138,6 +142,9 @@ fun RegulationsScreen(
     onOpenRegulationPost: (AcademicPost) -> Unit,
     onTrackRegulationOpened: (RegulationDocument, String) -> Unit = { _, _ -> },
     onShowMessage: (String) -> Unit,
+    bookmarkedIds: Set<String> = emptySet(),
+    initialSavedOnly: Boolean = false,
+    onToggleBookmark: (RegulationDocument) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -156,6 +163,7 @@ fun RegulationsScreen(
     var selectedScope by remember { mutableStateOf<RegulationScope?>(null) }
     var selectedLevel by remember { mutableStateOf<AcademicYear?>(null) }
     var searchQuery by remember { mutableStateOf("") }
+    var showSavedOnly by remember(initialSavedOnly) { mutableStateOf(initialSavedOnly) }
     var showFiltersPanel by remember { mutableStateOf(true) }
 
     var viewerTarget by remember { mutableStateOf<RegulationDocument?>(null) }
@@ -185,17 +193,22 @@ fun RegulationsScreen(
         }
     }
 
-    val filteredRegulations = remember(allRegulations, selectedScope, selectedLevel, searchQuery) {
+    val savedRegulationsCount = remember(allRegulations, bookmarkedIds) {
+        allRegulations.count { it.id in bookmarkedIds }
+    }
+
+    val filteredRegulations = remember(allRegulations, selectedScope, selectedLevel, searchQuery, showSavedOnly, bookmarkedIds) {
         val q = searchQuery.trim()
         allRegulations.filter { doc ->
             val scopeOk = selectedScope == null || doc.scope == selectedScope
             val levelOk = selectedLevel == null || doc.academicLevel == selectedLevel
+            val savedOk = !showSavedOnly || doc.id in bookmarkedIds
             val queryOk = q.isEmpty() ||
                 doc.title.contains(q, ignoreCase = true) ||
                 doc.description.contains(q, ignoreCase = true) ||
                 doc.documentCode.contains(q, ignoreCase = true) ||
                 doc.fileName.contains(q, ignoreCase = true)
-            scopeOk && levelOk && queryOk
+            scopeOk && levelOk && savedOk && queryOk
         }
     }
 
@@ -241,6 +254,7 @@ fun RegulationsScreen(
                 .fillMaxSize()
         ) {
             LazyColumn(
+                modifier = Modifier.testTag("regulations_lazy_list"),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -286,7 +300,10 @@ fun RegulationsScreen(
                         onToggleExpanded = { showFiltersPanel = !showFiltersPanel },
                         selectedLevel = selectedLevel,
                         levelCounts = levelCounts,
-                        hasCustomFilters = searchQuery.isNotBlank() || selectedLevel != null || selectedScope != null,
+                        showSavedOnly = showSavedOnly,
+                        savedCount = savedRegulationsCount,
+                        onToggleSavedOnly = { showSavedOnly = !showSavedOnly },
+                        hasCustomFilters = searchQuery.isNotBlank() || selectedLevel != null || selectedScope != null || showSavedOnly,
                         onSelectLevel = { level ->
                             selectedLevel = if (selectedLevel == level) null else level
                         },
@@ -294,6 +311,7 @@ fun RegulationsScreen(
                             searchQuery = ""
                             selectedLevel = null
                             selectedScope = null
+                            showSavedOnly = false
                         }
                     )
                 }
@@ -358,21 +376,26 @@ fun RegulationsScreen(
                         if (groupedByLevel.isEmpty()) {
                             item {
                                 EmptyAcademicState(
-                                    icon = Icons.Rounded.PictureAsPdf,
-                                    title = "لا توجد لوائح PDF مطابقة للتصفية",
-                                    subtitle = if (allRegulations.isEmpty()) {
-                                        "لم تُضف لوائح الجامعة أو القسم بعد."
+                                    icon = if (showSavedOnly) Icons.Rounded.BookmarkBorder else Icons.Rounded.PictureAsPdf,
+                                    title = if (showSavedOnly) {
+                                        stringResource(R.string.empty_saved_regulations_title)
                                     } else {
-                                        "جرّب اختيار مستوى أكاديمي آخر أو مسح التصفية لعرض جميع اللوائح."
+                                        "لا توجد لوائح PDF مطابقة للتصفية"
+                                    },
+                                    subtitle = when {
+                                        showSavedOnly -> stringResource(R.string.empty_saved_regulations_subtitle)
+                                        allRegulations.isEmpty() -> "لم تُضف لوائح الجامعة أو القسم بعد."
+                                        else -> "جرّب اختيار مستوى أكاديمي آخر أو مسح التصفية لعرض جميع اللوائح."
                                     },
                                     actionContent = {
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            if (selectedScope != null || selectedLevel != null || searchQuery.isNotBlank()) {
+                                            if (selectedScope != null || selectedLevel != null || searchQuery.isNotBlank() || showSavedOnly) {
                                                 OutlinedButton(
                                                     onClick = {
                                                         selectedScope = null
                                                         selectedLevel = null
                                                         searchQuery = ""
+                                                        showSavedOnly = false
                                                     }
                                                 ) {
                                                     Text("عرض كل اللوائح")
@@ -423,12 +446,14 @@ fun RegulationsScreen(
                                             scopeSubtitle = deptName,
                                             isDownloading = downloadingIds[doc.id] == true,
                                             isDownloaded = downloadedIds[doc.id] == true,
+                                            isBookmarked = doc.id in bookmarkedIds,
                                             canManage = canManage,
                                             onViewPdf = {
                                                 onTrackRegulationOpened(doc, "VIEW_PDF")
                                                 viewerTarget = doc
                                             },
                                             onDownloadPdf = { triggerDownload(doc) },
+                                            onToggleBookmark = { onToggleBookmark(doc) },
                                             onEdit = {
                                                 editingTarget = doc
                                                 showEditorDialog = true
@@ -556,14 +581,7 @@ private fun RegulationsSummaryHeaderCard(
     ) {
         Box(
             modifier = Modifier
-                .background(
-                    Brush.horizontalGradient(
-                        colors = listOf(
-                            MaterialTheme.colorScheme.primary,
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.84f)
-                        )
-                    )
-                )
+                .background(Brush.horizontalGradient(colors = academicHeroGradientColors()))
                 .padding(18.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -597,12 +615,12 @@ private fun RegulationsSummaryHeaderCard(
                             Text(
                                 text = studentLevel?.arabicLabel ?: "ملفات PDF",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White
+                                color = MaterialTheme.colorScheme.onSecondary
                             )
                             Text(
                                 text = "$totalCount وثيقة",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onSecondary,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -662,14 +680,14 @@ private fun ScopeHeaderPill(
                 Icon(
                     imageVector = Icons.Rounded.Check,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = DeepAcademicTeal,
                     modifier = Modifier.size(15.dp)
                 )
             }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
-                color = if (selected) MaterialTheme.colorScheme.primary else Color.White,
+                color = if (selected) DeepAcademicTeal else Color.White,
                 fontWeight = FontWeight.SemiBold
             )
         }
@@ -684,6 +702,9 @@ private fun RegulationsFilterCard(
     onToggleExpanded: () -> Unit,
     selectedLevel: AcademicYear?,
     levelCounts: Map<AcademicYear, Int>,
+    showSavedOnly: Boolean,
+    savedCount: Int,
+    onToggleSavedOnly: () -> Unit,
     hasCustomFilters: Boolean,
     onSelectLevel: (AcademicYear) -> Unit,
     onResetFilters: () -> Unit
@@ -704,6 +725,30 @@ private fun RegulationsFilterCard(
                 placeholderText = "ابحث بالعنوان أو رمز اللائحة...",
                 testTag = "reg_search_input"
             )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = showSavedOnly,
+                    onClick = onToggleSavedOnly,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (showSavedOnly) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = { Text("${stringResource(R.string.filter_saved_chip)} ($savedCount)") },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    ),
+                    modifier = Modifier.testTag("reg_filter_saved")
+                )
+            }
 
             Row(
                 modifier = Modifier
@@ -830,9 +875,11 @@ private fun RegulationPdfCard(
     scopeSubtitle: String,
     isDownloading: Boolean,
     isDownloaded: Boolean,
+    isBookmarked: Boolean,
     canManage: Boolean,
     onViewPdf: () -> Unit,
     onDownloadPdf: () -> Unit,
+    onToggleBookmark: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1030,6 +1077,20 @@ private fun RegulationPdfCard(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(stringResource(R.string.regulation_download))
                         }
+                    }
+
+                    IconButton(
+                        onClick = onToggleBookmark,
+                        modifier = Modifier.testTag("bookmark_regulation_${regulation.id}")
+                    ) {
+                        Icon(
+                            imageVector = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                            contentDescription = stringResource(
+                                if (isBookmarked) R.string.bookmark_remove_cd else R.string.bookmark_add_cd
+                            ),
+                            tint = if (isBookmarked) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
 
                     if (canManage) {

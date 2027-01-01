@@ -78,4 +78,30 @@ class AppStrings {
       'تمت تهيئة البيانات النموذجية للأقسام الفارغة بنجاح';
   static const String adminSeedSampleError =
       'تعذر تهيئة البيانات النموذجية';
+
+  // Appearance & theme preference
+  static const String themeSectionTitle = 'المظهر والوضع الليلي';
+  static const String themeSectionSubtitle =
+      'اختر المظهر المريح للقراءة مع حفظ اختيارك تلقائيًا';
+  static const String themeModeSystem = 'النظام';
+  static const String themeModeLight = 'فاتح';
+  static const String themeModeDark = 'داكن';
+
+  // Bookmarks & saved items
+  static const String savedItemsTitle = 'العناصر المحفوظة في المفضلة';
+  static const String savedItemsSubtitle =
+      'وصول سريع للإعلانات واللوائح التي حفظتها للمراجعة لاحقًا';
+  static String savedAnnouncementsCount(int count) => 'إعلانات محفوظة ($count)';
+  static String savedRegulationsCount(int count) => 'لوائح محفوظة ($count)';
+  static String filterSavedChip(int count) => 'المحفوظات ($count)';
+  static const String bookmarkAddCd = 'حفظ في المفضلة';
+  static const String bookmarkRemoveCd = 'إزالة من المفضلة';
+  static const String bookmarkAddedFeedback = 'تم الحفظ في المفضلة';
+  static const String bookmarkRemovedFeedback = 'تمت الإزالة من المفضلة';
+  static const String emptySavedAnnouncementsTitle = 'لا توجد إعلانات محفوظة بعد';
+  static const String emptySavedAnnouncementsSubtitle =
+      'اضغط على أيقونة الحفظ في أي إعلان مهم للرجوع إليه بسرعة لاحقًا.';
+  static const String emptySavedRegulationsTitle = 'لا توجد لوائح محفوظة بعد';
+  static const String emptySavedRegulationsSubtitle =
+      'اضغط على أيقونة الحفظ في أي لائحة أكاديمية لإضافتها إلى المفضلة.';
 }

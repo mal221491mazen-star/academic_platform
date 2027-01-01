@@ -85,6 +85,8 @@ import com.example.core.mvc.UiState
 import com.example.core.mvc.rememberMvcController
 import com.example.core.notifications.AcademicNotificationHelper
 import com.example.core.notifications.TaskReminderItem
+import com.example.core.preferences.ThemePreference
+import com.example.core.preferences.UserPreferencesState
 import com.example.core.ui.PortalTab
 import com.example.features.announcements.controller.AnnouncementsController
 import com.example.features.announcements.view.AnnouncementBoardComposerScreen
@@ -284,7 +286,41 @@ fun MainPortalHost(
 
     val snackbarHostState = remember { SnackbarHostState() }
 
+    val userPreferences by remember(appContainer, profile.uid) {
+        appContainer.userPreferencesStore.observePreferences(profile.uid)
+    }.collectAsStateWithLifecycle(initialValue = UserPreferencesState())
+
+    val selectThemeAction: (ThemePreference) -> Unit = remember(appContainer, coroutineScope) {
+        { preference ->
+            coroutineScope.launch {
+                appContainer.userPreferencesStore.setThemePreference(preference)
+            }
+        }
+    }
+    val toggleAnnouncementBookmarkAction: (AcademicPost) -> Unit = remember(appContainer, profile.uid, coroutineScope, context) {
+        { post ->
+            coroutineScope.launch {
+                val added = appContainer.userPreferencesStore.toggleAnnouncementBookmark(profile.uid, post.id)
+                portalController.showFeedback(
+                    context.getString(if (added) R.string.bookmark_added_feedback else R.string.bookmark_removed_feedback)
+                )
+            }
+        }
+    }
+    val toggleRegulationBookmarkAction: (com.example.features.regulations.model.RegulationDocument) -> Unit = remember(appContainer, profile.uid, coroutineScope, context) {
+        { doc ->
+            coroutineScope.launch {
+                val added = appContainer.userPreferencesStore.toggleRegulationBookmark(profile.uid, doc.id)
+                portalController.showFeedback(
+                    context.getString(if (added) R.string.bookmark_added_feedback else R.string.bookmark_removed_feedback)
+                )
+            }
+        }
+    }
+
     var currentTab by remember { mutableStateOf(PortalTab.FEED) }
+    var openSavedAnnouncementsOnly by remember { mutableStateOf(false) }
+    var openSavedRegulationsOnly by remember { mutableStateOf(false) }
     var activeDetailPost by remember { mutableStateOf<AcademicPost?>(null) }
     var isEditingPost by remember { mutableStateOf(false) }
     var isComposingAnnouncement by remember { mutableStateOf(false) }
@@ -800,6 +836,20 @@ fun MainPortalHost(
                 studyGroups = studyGroups,
                 affiliationRequests = myAffiliationRequests,
                 isBusy = isBusy,
+                themePreference = userPreferences.themePreference,
+                onSelectThemePreference = selectThemeAction,
+                savedAnnouncementsCount = userPreferences.bookmarkedAnnouncementIds.size,
+                savedRegulationsCount = userPreferences.bookmarkedRegulationIds.size,
+                onOpenSavedAnnouncements = {
+                    showProfileOverlayForStaff = false
+                    openSavedAnnouncementsOnly = true
+                    currentTab = PortalTab.FEED
+                },
+                onOpenSavedRegulations = {
+                    showProfileOverlayForStaff = false
+                    openSavedRegulationsOnly = true
+                    currentTab = PortalTab.REGULATIONS
+                },
                 onToggleNotifications = profileController::toggleNotificationsEnabled,
                 onSubmitAffiliationChangeRequest = profileController::submitAffiliationChangeRequest,
                 onExportCsv = exportCsvAction,
@@ -966,7 +1016,11 @@ fun MainPortalHost(
                                     }
                                     NavigationBarItem(
                                         selected = isSelected,
-                                        onClick = { currentTab = tab },
+                                        onClick = {
+                                            openSavedAnnouncementsOnly = false
+                                            openSavedRegulationsOnly = false
+                                            currentTab = tab
+                                        },
                                         icon = {
                                             val iconVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon
                                             if (badgeCount > 0) {
@@ -1048,7 +1102,11 @@ fun MainPortalHost(
                             }
                             NavigationRailItem(
                                 selected = isSelected,
-                                onClick = { currentTab = tab },
+                                onClick = {
+                                    openSavedAnnouncementsOnly = false
+                                    openSavedRegulationsOnly = false
+                                    currentTab = tab
+                                },
                                 icon = {
                                     val iconVector = if (isSelected) tab.selectedIcon else tab.unselectedIcon
                                     if (badgeCount > 0) {
@@ -1105,7 +1163,10 @@ fun MainPortalHost(
                                     } else {
                                         currentTab = targetTab
                                     }
-                                }
+                                },
+                                bookmarkedIds = userPreferences.bookmarkedAnnouncementIds,
+                                initialSavedOnly = openSavedAnnouncementsOnly,
+                                onToggleBookmark = toggleAnnouncementBookmarkAction
                             )
                             PortalTab.SCHEDULE -> ScheduleScreen(
                                 profile = profile,
@@ -1173,7 +1234,10 @@ fun MainPortalHost(
                                 onSeedSampleRegulations = regulationsController::seedSampleRegulations,
                                 onOpenRegulationPost = { activeDetailPost = it },
                                 onTrackRegulationOpened = regulationsController::trackRegulationOpened,
-                                onShowMessage = portalController::showFeedback
+                                onShowMessage = portalController::showFeedback,
+                                bookmarkedIds = userPreferences.bookmarkedRegulationIds,
+                                initialSavedOnly = openSavedRegulationsOnly,
+                                onToggleBookmark = toggleRegulationBookmarkAction
                             )
                             PortalTab.NOTIFICATIONS -> NotificationsScreen(
                                 notificationsState = notificationsState,
@@ -1246,6 +1310,18 @@ fun MainPortalHost(
                                 studyGroups = studyGroups,
                                 affiliationRequests = myAffiliationRequests,
                                 isBusy = isBusy,
+                                themePreference = userPreferences.themePreference,
+                                onSelectThemePreference = selectThemeAction,
+                                savedAnnouncementsCount = userPreferences.bookmarkedAnnouncementIds.size,
+                                savedRegulationsCount = userPreferences.bookmarkedRegulationIds.size,
+                                onOpenSavedAnnouncements = {
+                                    openSavedAnnouncementsOnly = true
+                                    currentTab = PortalTab.FEED
+                                },
+                                onOpenSavedRegulations = {
+                                    openSavedRegulationsOnly = true
+                                    currentTab = PortalTab.REGULATIONS
+                                },
                                 onToggleNotifications = profileController::toggleNotificationsEnabled,
                                 onSubmitAffiliationChangeRequest = profileController::submitAffiliationChangeRequest,
                                 onExportCsv = exportCsvAction,

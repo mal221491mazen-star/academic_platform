@@ -8,6 +8,7 @@ import '../../core/l10n/app_strings.dart';
 import '../../core/models/academic_catalog_models.dart';
 import '../../core/models/academic_enums.dart';
 import '../../core/models/user_profile.dart';
+import '../../core/theme/app_colors.dart';
 import '../../core/ui/shared_widgets.dart';
 import 'schedule_export_service.dart';
 import 'schedule_import_screen.dart';
@@ -276,10 +277,7 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(22),
                   gradient: LinearGradient(
-                    colors: [
-                      scheme.primary,
-                      scheme.primary.withValues(alpha: 0.86),
-                    ],
+                    colors: AppColors.heroGradient(Theme.of(context).brightness),
                     begin: AlignmentDirectional.centerStart,
                     end: AlignmentDirectional.centerEnd,
                   ),
@@ -339,7 +337,7 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
                                     style: Theme.of(context)
                                         .textTheme
                                         .labelSmall
-                                        ?.copyWith(color: Colors.white),
+                                        ?.copyWith(color: scheme.onSecondary),
                                   ),
                                   Text(
                                     '$todayCount حصص',
@@ -347,7 +345,7 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
                                         .textTheme
                                         .labelLarge
                                         ?.copyWith(
-                                          color: Colors.white,
+                                          color: scheme.onSecondary,
                                           fontWeight: FontWeight.w700,
                                         ),
                                   ),
@@ -1384,7 +1382,6 @@ class _ScheduleHeroPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     return Material(
       color: selected ? Colors.white : Colors.white.withValues(alpha: 0.16),
       borderRadius: BorderRadius.circular(999),
@@ -1397,13 +1394,18 @@ class _ScheduleHeroPill extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (selected) ...[
-                Icon(Icons.check_rounded, size: 16, color: scheme.primary),
+                const Icon(
+                  Icons.check_rounded,
+                  size: 16,
+                  color: AppColors.deepAcademicTeal,
+                ),
                 const SizedBox(width: 6),
               ],
               Text(
                 label,
                 style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                      color: selected ? scheme.primary : Colors.white,
+                      color:
+                          selected ? AppColors.deepAcademicTeal : Colors.white,
                       fontWeight: FontWeight.w600,
                     ),
               ),

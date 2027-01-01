@@ -25,18 +25,28 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BrightnessAuto
+import androidx.compose.material.icons.rounded.Campaign
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.Gavel
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -51,11 +61,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.R
 import com.example.core.model.AcademicYear
 import com.example.core.model.AffiliationChangeRequest
 import com.example.core.model.AffiliationRequestStatus
@@ -65,10 +77,13 @@ import com.example.core.model.Major
 import com.example.core.model.StudyGroup
 import com.example.core.model.UserProfile
 import com.example.core.notifications.AcademicNotificationHelper
+import com.example.core.preferences.ThemePreference
 import com.example.core.ui.AcademicDropdownField
 import com.example.core.ui.ArabicDateTimeFormatter
+import com.example.core.ui.InteractiveQuickStatPill
 import com.example.core.ui.VerificationStatusChip
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileScreen(
     profile: UserProfile,
@@ -79,6 +94,12 @@ fun ProfileScreen(
     studyGroups: List<StudyGroup> = emptyList(),
     affiliationRequests: List<AffiliationChangeRequest> = emptyList(),
     isBusy: Boolean = false,
+    themePreference: ThemePreference = ThemePreference.SYSTEM,
+    onSelectThemePreference: (ThemePreference) -> Unit = {},
+    savedAnnouncementsCount: Int = 0,
+    savedRegulationsCount: Int = 0,
+    onOpenSavedAnnouncements: () -> Unit = {},
+    onOpenSavedRegulations: () -> Unit = {},
     onToggleNotifications: (Boolean) -> Unit,
     onSubmitAffiliationChangeRequest: (
         requestedStudentNumber: String,
@@ -348,6 +369,132 @@ fun ProfileScreen(
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("profile_saved_items_card")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bookmark,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.saved_items_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = stringResource(R.string.saved_items_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        InteractiveQuickStatPill(
+                            icon = Icons.Rounded.Campaign,
+                            label = stringResource(R.string.saved_announcements_count, savedAnnouncementsCount),
+                            countText = "$savedAnnouncementsCount",
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            onClick = onOpenSavedAnnouncements,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("profile_open_saved_announcements")
+                        )
+                        InteractiveQuickStatPill(
+                            icon = Icons.Rounded.Gavel,
+                            label = stringResource(R.string.saved_regulations_count, savedRegulationsCount),
+                            countText = "$savedRegulationsCount",
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            onClick = onOpenSavedRegulations,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("profile_open_saved_regulations")
+                        )
+                    }
+                }
+            }
+
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("theme_preference_card")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.theme_section_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = stringResource(R.string.theme_section_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    val themeOptions = listOf(
+                        Triple(ThemePreference.SYSTEM, R.string.theme_mode_system, Icons.Rounded.BrightnessAuto),
+                        Triple(ThemePreference.LIGHT, R.string.theme_mode_light, Icons.Rounded.LightMode),
+                        Triple(ThemePreference.DARK, R.string.theme_mode_dark, Icons.Rounded.DarkMode)
+                    )
+                    SingleChoiceSegmentedButtonRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("theme_mode_segmented_row")
+                    ) {
+                        themeOptions.forEachIndexed { index, (option, labelRes, icon) ->
+                            val selected = themePreference == option
+                            SegmentedButton(
+                                selected = selected,
+                                onClick = { onSelectThemePreference(option) },
+                                shape = SegmentedButtonDefaults.itemShape(index = index, count = themeOptions.size),
+                                icon = {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                modifier = Modifier.testTag("theme_mode_${option.name.lowercase()}")
+                            ) {
+                                Text(
+                                    text = stringResource(labelRes),
+                                    maxLines = 1
+                                )
                             }
                         }
                     }

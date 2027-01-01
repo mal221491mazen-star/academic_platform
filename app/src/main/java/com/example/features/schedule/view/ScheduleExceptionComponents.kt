@@ -99,10 +99,25 @@ import com.example.core.model.WeekdayArabic
 import com.example.core.ui.StatusPill
 import com.example.core.mvc.UiState
 import com.example.core.ui.AcademicDropdownField
+import com.example.core.ui.theme.DarkLabBg
+import com.example.core.ui.theme.DarkLabFg
+import com.example.core.ui.theme.DarkLectureBg
+import com.example.core.ui.theme.DarkLectureFg
+import com.example.core.ui.theme.DarkStatusApprovedBg
+import com.example.core.ui.theme.DarkStatusApprovedFg
+import com.example.core.ui.theme.DarkStatusNeutralBg
+import com.example.core.ui.theme.DarkStatusNeutralFg
+import com.example.core.ui.theme.DarkStatusPendingBg
+import com.example.core.ui.theme.DarkStatusPendingFg
+import com.example.core.ui.theme.DarkStatusRejectedBg
+import com.example.core.ui.theme.DarkStatusRejectedFg
+import com.example.core.ui.theme.DarkTutorialBg
+import com.example.core.ui.theme.DarkTutorialFg
 import com.example.core.ui.theme.LabBg
 import com.example.core.ui.theme.LabFg
 import com.example.core.ui.theme.LectureBg
 import com.example.core.ui.theme.LectureFg
+import com.example.core.ui.theme.LocalIsDarkTheme
 import com.example.core.ui.theme.StatusApprovedBg
 import com.example.core.ui.theme.StatusApprovedFg
 import com.example.core.ui.theme.StatusNeutralBg
@@ -127,19 +142,25 @@ internal fun ScheduleChangeType.shortCalendarTag(): String = when (this) {
 }
 
 @Composable
-internal fun ScheduleChangeType.badgeColors(): Pair<Color, Color> = when (this) {
-    ScheduleChangeType.MAKEUP_LECTURE -> TutorialBg to TutorialFg
-    ScheduleChangeType.TIME_CHANGE -> LectureBg to LectureFg
-    ScheduleChangeType.ROOM_CHANGE -> LabBg to LabFg
-    ScheduleChangeType.CANCELLATION -> StatusRejectedBg to StatusRejectedFg
+internal fun ScheduleChangeType.badgeColors(): Pair<Color, Color> {
+    val isDark = LocalIsDarkTheme.current
+    return when (this) {
+        ScheduleChangeType.MAKEUP_LECTURE -> if (isDark) DarkTutorialBg to DarkTutorialFg else TutorialBg to TutorialFg
+        ScheduleChangeType.TIME_CHANGE -> if (isDark) DarkLectureBg to DarkLectureFg else LectureBg to LectureFg
+        ScheduleChangeType.ROOM_CHANGE -> if (isDark) DarkLabBg to DarkLabFg else LabBg to LabFg
+        ScheduleChangeType.CANCELLATION -> if (isDark) DarkStatusRejectedBg to DarkStatusRejectedFg else StatusRejectedBg to StatusRejectedFg
+    }
 }
 
 @Composable
-internal fun ScheduleChangeStatus.badgeColors(): Pair<Color, Color> = when (this) {
-    ScheduleChangeStatus.DRAFT -> StatusPendingBg to StatusPendingFg
-    ScheduleChangeStatus.PUBLISHED -> StatusApprovedBg to StatusApprovedFg
-    ScheduleChangeStatus.CANCELLED -> StatusRejectedBg to StatusRejectedFg
-    ScheduleChangeStatus.COMPLETED -> StatusNeutralBg to StatusNeutralFg
+internal fun ScheduleChangeStatus.badgeColors(): Pair<Color, Color> {
+    val isDark = LocalIsDarkTheme.current
+    return when (this) {
+        ScheduleChangeStatus.DRAFT -> if (isDark) DarkStatusPendingBg to DarkStatusPendingFg else StatusPendingBg to StatusPendingFg
+        ScheduleChangeStatus.PUBLISHED -> if (isDark) DarkStatusApprovedBg to DarkStatusApprovedFg else StatusApprovedBg to StatusApprovedFg
+        ScheduleChangeStatus.CANCELLED -> if (isDark) DarkStatusRejectedBg to DarkStatusRejectedFg else StatusRejectedBg to StatusRejectedFg
+        ScheduleChangeStatus.COMPLETED -> if (isDark) DarkStatusNeutralBg to DarkStatusNeutralFg else StatusNeutralBg to StatusNeutralFg
+    }
 }
 
 private data class ResolvedDateSelection(

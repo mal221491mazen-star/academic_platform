@@ -8,6 +8,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
@@ -31,6 +32,8 @@ import com.example.core.model.AuthUserSession
 import com.example.core.mvc.UiState
 import com.example.core.mvc.rememberMvcController
 import com.example.core.notifications.AcademicNotificationHelper
+import com.example.core.preferences.ThemePreference
+import com.example.core.preferences.UserPreferencesState
 import com.example.core.ui.EmptyAcademicState
 import com.example.core.ui.PortalTab
 import com.example.core.ui.theme.AcademicPlatformTheme
@@ -69,7 +72,30 @@ class MainActivity : ComponentActivity() {
         handleNotificationIntent(intent)
 
         setContent {
-            AcademicPlatformTheme {
+            val preferences by remember(appContainer) {
+                appContainer.userPreferencesStore.observePreferences()
+            }.collectAsStateWithLifecycle(initialValue = UserPreferencesState())
+            val systemDark = isSystemInDarkTheme()
+            val isDarkTheme = when (preferences.themePreference) {
+                ThemePreference.SYSTEM -> systemDark
+                ThemePreference.LIGHT -> false
+                ThemePreference.DARK -> true
+            }
+            LaunchedEffect(isDarkTheme) {
+                val barStyle = if (isDarkTheme) {
+                    SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                }
+                enableEdgeToEdge(
+                    statusBarStyle = barStyle,
+                    navigationBarStyle = barStyle
+                )
+            }
+            AcademicPlatformTheme(
+                themePreference = preferences.themePreference,
+                darkTheme = isDarkTheme
+            ) {
                 AppNavigation(
                     appContainer = appContainer,
                     pendingPostId = pendingPostId,

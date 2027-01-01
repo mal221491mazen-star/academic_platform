@@ -214,4 +214,8 @@ class AppContainer(context: Context) {
             catalogModel = catalogModel
         )
     }
+
+    val userPreferencesStore: com.example.core.preferences.UserPreferencesStore by lazy {
+        com.example.core.preferences.UserPreferencesStore.create(appContext)
+    }
 }

@@ -6,10 +6,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../../core/l10n/app_strings.dart';
 import '../../core/models/academic_catalog_models.dart';
 import '../../core/models/academic_enums.dart';
 import '../../core/models/academic_post.dart';
 import '../../core/models/user_profile.dart';
+import '../../core/services/user_preferences_service.dart';
 import '../../core/storage/cloud_storage_service.dart';
 import '../../core/storage/offline_cache_registry.dart';
 import '../../core/theme/app_colors.dart';
@@ -54,6 +56,7 @@ class AnnouncementFeedScreen extends ConsumerStatefulWidget {
     this.pendingApprovalsCount = 0,
     this.onSelectDepartment,
     this.onQuickNavigateTab,
+    this.initialSavedOnly = false,
   });
 
   final UserProfile profile;
@@ -71,6 +74,7 @@ class AnnouncementFeedScreen extends ConsumerStatefulWidget {
   final int pendingApprovalsCount;
   final ValueChanged<String>? onSelectDepartment;
   final ValueChanged<PortalTab>? onQuickNavigateTab;
+  final bool initialSavedOnly;
 
   @override
   ConsumerState<AnnouncementFeedScreen> createState() =>
@@ -84,9 +88,24 @@ class _AnnouncementFeedScreenState
   _AnnouncementScopeFilter _scopeFilter = _AnnouncementScopeFilter.all;
   AcademicYear? _selectedYear;
   bool _onlyTargetedToMyYear = false;
+  late bool _showSavedOnly;
   bool _showFiltersPanel = false;
   _StaffBoardTab _staffBoardTab = _StaffBoardTab.all;
   bool _isBusy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _showSavedOnly = widget.initialSavedOnly;
+  }
+
+  @override
+  void didUpdateWidget(covariant AnnouncementFeedScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialSavedOnly != widget.initialSavedOnly) {
+      _showSavedOnly = widget.initialSavedOnly;
+    }
+  }
 
   bool get _canViewManagementScope =>
       widget.profile.isStaff || widget.profile.isFacultyMember;
@@ -111,9 +130,12 @@ class _AnnouncementFeedScreenState
     }).toList();
   }
 
-  List<AcademicPost> get _filteredPosts {
+  List<AcademicPost> _filteredPosts(Set<String> bookmarkedIds) {
     final q = _search.trim().toLowerCase();
     return _deptScopedPosts.where((p) {
+      if (_showSavedOnly && !bookmarkedIds.contains(p.id)) {
+        return false;
+      }
       if (_canViewManagementScope) {
         switch (_staffBoardTab) {
           case _StaffBoardTab.all:
@@ -169,7 +191,8 @@ class _AnnouncementFeedScreenState
       _typeFilter != null ||
       _scopeFilter != _AnnouncementScopeFilter.all ||
       _selectedYear != null ||
-      _onlyTargetedToMyYear;
+      _onlyTargetedToMyYear ||
+      _showSavedOnly;
 
   void _resetFilters() {
     setState(() {
@@ -178,8 +201,20 @@ class _AnnouncementFeedScreenState
       _scopeFilter = _AnnouncementScopeFilter.all;
       _selectedYear = null;
       _onlyTargetedToMyYear = false;
+      _showSavedOnly = false;
       _staffBoardTab = _StaffBoardTab.all;
     });
+  }
+
+  Future<void> _toggleBookmark(AcademicPost post) async {
+    final added = await ref
+        .read(userPreferencesProvider.notifier)
+        .toggleAnnouncementBookmark(widget.profile.uid, post.id);
+    widget.onShowMessage(
+      added
+          ? AppStrings.bookmarkAddedFeedback
+          : AppStrings.bookmarkRemovedFeedback,
+    );
   }
 
   Future<void> _togglePin(AcademicPost post) async {
@@ -215,11 +250,14 @@ class _AnnouncementFeedScreenState
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final prefs = ref.watch(userPreferencesProvider);
+    final bookmarkedIds = prefs.bookmarkedAnnouncementIds;
     final activeDept = widget.departments
         .firstWhereOrNull((d) => d.id == widget.activeDeptId);
     final deptName = activeDept?.nameAr ?? 'القسم الأكاديمي';
     final scoped = _deptScopedPosts;
-    final filtered = _filteredPosts;
+    final savedCount = scoped.where((p) => bookmarkedIds.contains(p.id)).length;
+    final filtered = _filteredPosts(bookmarkedIds);
 
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     const ms48h = 48 * 60 * 60 * 1000;
@@ -373,15 +411,33 @@ class _AnnouncementFeedScreenState
               ),
               const SizedBox(height: 10),
 
-              // Announcement Type Filter Chips
+              // Announcement Type Filter Chips + Saved Filter
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
                   children: [
                     FilterChip(
                       label: const Text('الكل'),
-                      selected: _typeFilter == null,
-                      onSelected: (_) => setState(() => _typeFilter = null),
+                      selected: _typeFilter == null && !_showSavedOnly,
+                      onSelected: (_) => setState(() {
+                        _typeFilter = null;
+                        _showSavedOnly = false;
+                      }),
+                    ),
+                    const SizedBox(width: 8),
+                    FilterChip(
+                      key: const ValueKey<String>('ann_filter_saved'),
+                      avatar: Icon(
+                        _showSavedOnly
+                            ? Icons.bookmark_rounded
+                            : Icons.bookmark_border_rounded,
+                        size: 16,
+                      ),
+                      label: Text(AppStrings.filterSavedChip(savedCount)),
+                      selected: _showSavedOnly,
+                      onSelected: (_) => setState(
+                        () => _showSavedOnly = !_showSavedOnly,
+                      ),
                     ),
                     const SizedBox(width: 8),
                     ...AnnouncementType.values.map(
@@ -443,11 +499,17 @@ class _AnnouncementFeedScreenState
 
               if (filtered.isEmpty)
                 EmptyAcademicState(
-                  icon: Icons.campaign_outlined,
-                  title: 'لا توجد إعلانات مطابقة',
-                  subtitle: _hasCustomFilters
-                      ? 'جرّب تغيير البحث أو مسح الفلاتر لعرض جميع إعلانات القسم.'
-                      : 'ستظهر إعلانات القسم وتعاميم الجامعة فور نشرها.',
+                  icon: _showSavedOnly
+                      ? Icons.bookmark_border_rounded
+                      : Icons.campaign_outlined,
+                  title: _showSavedOnly
+                      ? AppStrings.emptySavedAnnouncementsTitle
+                      : 'لا توجد إعلانات مطابقة',
+                  subtitle: _showSavedOnly
+                      ? AppStrings.emptySavedAnnouncementsSubtitle
+                      : _hasCustomFilters
+                          ? 'جرّب تغيير البحث أو مسح الفلاتر لعرض جميع إعلانات القسم.'
+                          : 'ستظهر إعلانات القسم وتعاميم الجامعة فور نشرها.',
                   action: _hasCustomFilters
                       ? OutlinedButton(
                           onPressed: _resetFilters,
@@ -476,6 +538,8 @@ class _AnnouncementFeedScreenState
                         showStatusChip: _canViewManagementScope,
                         canManage: _canManagePost(post),
                         isBusy: _isBusy,
+                        isBookmarked: bookmarkedIds.contains(post.id),
+                        onToggleBookmark: () => _toggleBookmark(post),
                         onTap: () => _openPostDetail(context, post),
                         onTogglePin: () => _togglePin(post),
                         onEdit: () =>
@@ -503,6 +567,8 @@ class _AnnouncementFeedScreenState
                         showStatusChip: _canViewManagementScope,
                         canManage: _canManagePost(post),
                         isBusy: _isBusy,
+                        isBookmarked: bookmarkedIds.contains(post.id),
+                        onToggleBookmark: () => _toggleBookmark(post),
                         onTap: () => _openPostDetail(context, post),
                         onTogglePin: () => _togglePin(post),
                         onEdit: () =>
@@ -530,6 +596,8 @@ class _AnnouncementFeedScreenState
                         showStatusChip: _canViewManagementScope,
                         canManage: _canManagePost(post),
                         isBusy: _isBusy,
+                        isBookmarked: bookmarkedIds.contains(post.id),
+                        onToggleBookmark: () => _toggleBookmark(post),
                         onTap: () => _openPostDetail(context, post),
                         onTogglePin: () => _togglePin(post),
                         onEdit: () =>
@@ -557,6 +625,8 @@ class _AnnouncementFeedScreenState
                         showStatusChip: _canViewManagementScope,
                         canManage: _canManagePost(post),
                         isBusy: _isBusy,
+                        isBookmarked: bookmarkedIds.contains(post.id),
+                        onToggleBookmark: () => _toggleBookmark(post),
                         onTap: () => _openPostDetail(context, post),
                         onTogglePin: () => _togglePin(post),
                         onEdit: () =>
@@ -909,15 +979,13 @@ class _AnnouncementSummaryHeaderCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     return Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(22),
         gradient: LinearGradient(
-          colors: [
-            scheme.primary,
-            scheme.primary.withValues(alpha: 0.86),
-          ],
+          colors: AppColors.heroGradient(theme.brightness),
           begin: AlignmentDirectional.centerStart,
           end: AlignmentDirectional.centerEnd,
         ),
@@ -934,17 +1002,17 @@ class _AnnouncementSummaryHeaderCard extends StatelessWidget {
                   children: [
                     Text(
                       'لوحة أخبار وإعلانات القسم',
-                      style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w700,
-                          ),
+                      style: theme.textTheme.titleLarge?.copyWith(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                     const SizedBox(height: 2),
                     Text(
                       '$deptName • $totalCount إعلان متاح',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            color: Colors.white.withValues(alpha: 0.9),
-                          ),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: Colors.white.withValues(alpha: 0.9),
+                      ),
                     ),
                   ],
                 ),
@@ -964,20 +1032,16 @@ class _AnnouncementSummaryHeaderCard extends StatelessWidget {
                       children: [
                         Text(
                           'هذا الأسبوع',
-                          style: Theme.of(context)
-                              .textTheme
-                              .labelSmall
-                              ?.copyWith(color: Colors.white),
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: scheme.onSecondary,
+                          ),
                         ),
                         Text(
                           '$thisWeekCount جديد',
-                          style: Theme.of(context)
-                              .textTheme
-                              .labelLarge
-                              ?.copyWith(
-                                color: Colors.white,
-                                fontWeight: FontWeight.w700,
-                              ),
+                          style: theme.textTheme.labelLarge?.copyWith(
+                            color: scheme.onSecondary,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ],
                     ),
@@ -1024,7 +1088,6 @@ class _HeroTogglePill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     return Material(
       color: selected ? Colors.white : Colors.white.withValues(alpha: 0.16),
       borderRadius: BorderRadius.circular(999),
@@ -1037,13 +1100,18 @@ class _HeroTogglePill extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (selected) ...[
-                Icon(Icons.check_rounded, size: 16, color: scheme.primary),
+                const Icon(
+                  Icons.check_rounded,
+                  size: 16,
+                  color: AppColors.deepAcademicTeal,
+                ),
                 const SizedBox(width: 6),
               ],
               Text(
                 label,
                 style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                      color: selected ? scheme.primary : Colors.white,
+                      color:
+                          selected ? AppColors.deepAcademicTeal : Colors.white,
                       fontWeight: FontWeight.w600,
                     ),
               ),
@@ -1212,6 +1280,8 @@ class _AnnouncementCard extends StatelessWidget {
     required this.showStatusChip,
     required this.canManage,
     required this.isBusy,
+    required this.isBookmarked,
+    required this.onToggleBookmark,
     required this.onTap,
     required this.onTogglePin,
     required this.onEdit,
@@ -1226,6 +1296,8 @@ class _AnnouncementCard extends StatelessWidget {
   final bool showStatusChip;
   final bool canManage;
   final bool isBusy;
+  final bool isBookmarked;
+  final VoidCallback onToggleBookmark;
   final VoidCallback onTap;
   final VoidCallback onTogglePin;
   final VoidCallback onEdit;
@@ -1464,6 +1536,24 @@ class _AnnouncementCard extends StatelessWidget {
                               style: Theme.of(context).textTheme.labelSmall,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          IconButton(
+                            key: ValueKey<String>(
+                              'bookmark_announcement_${post.id}',
+                            ),
+                            onPressed: onToggleBookmark,
+                            tooltip: isBookmarked
+                                ? AppStrings.bookmarkRemoveCd
+                                : AppStrings.bookmarkAddCd,
+                            icon: Icon(
+                              isBookmarked
+                                  ? Icons.bookmark_rounded
+                                  : Icons.bookmark_border_rounded,
+                              size: 20,
+                              color: isBookmarked
+                                  ? scheme.secondary
+                                  : scheme.onSurfaceVariant,
                             ),
                           ),
                           if (canManage) ...[
